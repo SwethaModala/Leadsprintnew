@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import http from "node:http";
 import path from "node:path";
 import fs from "node:fs";
+import { execSync } from "node:child_process";
 import express, { type Express } from "express";
 import request from "supertest";
 import {
@@ -40,6 +41,18 @@ const STATIC_DIR = path.resolve(__dirname, "../../../leadsprint/dist/public");
 
 describe("Phase 4A: Comprehensive Local Functional Testing Audit", () => {
   let db: TestDb;
+
+  beforeAll(() => {
+    // If the frontend has not been built yet, build it so the static serving test
+    // verifies the real production Vite build output, never a placeholder.
+    const targetIndex = path.join(STATIC_DIR, "index.html");
+    if (!fs.existsSync(targetIndex)) {
+      execSync("pnpm --filter @workspace/leadsprint run build", {
+        stdio: "ignore",
+        env: { ...process.env, PORT: "5000", BASE_PATH: "/" },
+      });
+    }
+  });
 
   beforeEach(async () => {
     db = await createTestDb();
@@ -115,6 +128,7 @@ describe("Phase 4A: Comprehensive Local Functional Testing Audit", () => {
       const html = await pageRes.text();
       expect(html.toLowerCase()).toContain("<!doctype html>");
       expect(html).toContain("<title>LeadSprint");
+      expect(html).toContain("/assets/");
     } finally {
       server.close();
     }

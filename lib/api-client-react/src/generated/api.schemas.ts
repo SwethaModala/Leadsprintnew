@@ -373,6 +373,13 @@ export const CallStatus = {
   policy_blocked: 'policy_blocked',
 } as const;
 
+export type CallTranscriptJsonItem = { [key: string]: unknown };
+
+/**
+ * @nullable
+ */
+export type CallCustomAnalysis = { [key: string]: unknown } | null;
+
 export interface Call {
   id: string;
   lead_id: string;
@@ -392,6 +399,23 @@ export interface Call {
   booked: boolean;
   /** @nullable */
   error_state: string | null;
+  /** @nullable */
+  transcript?: string | null;
+  /** @nullable */
+  transcript_json?: CallTranscriptJsonItem[] | null;
+  /** @nullable */
+  recording_url?: string | null;
+  has_recording?: boolean;
+  /** @nullable */
+  disconnection_reason?: string | null;
+  /** @nullable */
+  sentiment?: string | null;
+  /** @nullable */
+  call_successful?: boolean | null;
+  /** @nullable */
+  cost_cents?: number | null;
+  /** @nullable */
+  custom_analysis?: CallCustomAnalysis;
 }
 
 export type ActiveCallDtoStatus = typeof ActiveCallDtoStatus[keyof typeof ActiveCallDtoStatus];

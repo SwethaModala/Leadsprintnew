@@ -1350,6 +1350,83 @@ export function useGetCall<TData = Awaited<ReturnType<typeof getCall>>, TError =
 
 
 
+export const getGetCallRecordingUrl = (id: string,) => {
+
+
+
+
+  return `/api/calls/${id}/recording`
+}
+
+/**
+ * @summary Stream audio recording for a call
+ */
+export const getCallRecording = async (id: string, options?: Parameters<typeof customFetch>[1]): Promise<Blob> => {
+
+  return customFetch<Blob>(getGetCallRecordingUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetCallRecordingQueryKey = (id: string,) => {
+    return [
+    `/api/calls/${id}/recording`
+    ] as const;
+    }
+
+
+export const getGetCallRecordingQueryOptions = <TData = Awaited<ReturnType<typeof getCallRecording>>, TError = ErrorType<NotFoundResponse>>(id: string, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getCallRecording>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetCallRecordingQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getCallRecording>>> = ({ signal }) => getCallRecording(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getCallRecording>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetCallRecordingQueryResult = NonNullable<Awaited<ReturnType<typeof getCallRecording>>>
+export type GetCallRecordingQueryError = ErrorType<NotFoundResponse>
+
+
+/**
+ * @summary Stream audio recording for a call
+ */
+
+export function useGetCallRecording<TData = Awaited<ReturnType<typeof getCallRecording>>, TError = ErrorType<NotFoundResponse>>(
+ id: string, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getCallRecording>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetCallRecordingQueryOptions(id,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
 export const getStopCallUrl = (id: string,) => {
 
 

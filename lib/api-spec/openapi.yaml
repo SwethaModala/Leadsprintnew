@@ -303,6 +303,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Call"
+  /calls/{id}/recording:
+    get:
+      operationId: getCallRecording
+      tags: [calls]
+      summary: Stream audio recording for a call
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Audio recording stream
+          content:
+            audio/mpeg:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"
   /calls/{id}/stop:
     post:
       operationId: stopCall
@@ -1508,6 +1525,21 @@ components:
         transferred: { type: boolean }
         booked: { type: boolean }
         error_state: { type: ["string", "null"] }
+        transcript: { type: ["string", "null"] }
+        transcript_json:
+          type: ["array", "null"]
+          items:
+            type: object
+            additionalProperties: true
+        recording_url: { type: ["string", "null"] }
+        has_recording: { type: boolean }
+        disconnection_reason: { type: ["string", "null"] }
+        sentiment: { type: ["string", "null"] }
+        call_successful: { type: ["boolean", "null"] }
+        cost_cents: { type: ["number", "null"] }
+        custom_analysis:
+          type: ["object", "null"]
+          additionalProperties: true
       required: [id, lead_id, lead_name, phone, provider, status, started_at, ended_at, duration_seconds, summary, outcome, transferred, booked, error_state]
     ActiveCallDto:
       type: object

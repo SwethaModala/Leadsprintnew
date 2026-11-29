@@ -1,6 +1,17 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { FileText, Loader2, PhoneCall, RefreshCw, Search, X } from "lucide-react";
+import {
+  Bot,
+  Clock,
+  FileText,
+  Loader2,
+  PhoneCall,
+  RefreshCw,
+  Search,
+  User,
+  Volume2,
+  X,
+} from "lucide-react";
 import {
   getGetCallQueryKey,
   getGetCallsQueryKey,
@@ -77,8 +88,8 @@ export default function CallsPage() {
           <TableHead>Lead &amp; contact</TableHead>
           <TableHead>Provider</TableHead>
           <TableHead>Status</TableHead>
-          <TableHead>Duration</TableHead>
-          <TableHead>Outcome</TableHead>
+          <TableHead>Duration &amp; Cost</TableHead>
+          <TableHead>Outcome &amp; Sentiment</TableHead>
           <TableHead />
         </TableRow></TableHeader>
         <TableBody>{filteredCalls.map((item) => <TableRow key={item.id} data-testid={`row-call-${item.id}`}>
@@ -92,8 +103,35 @@ export default function CallsPage() {
           <TableCell><span className={`rounded-full border px-2 py-0.5 text-xs ${statusTone(item.status)}`}>
             {item.status.replaceAll("_", " ")}
           </span></TableCell>
-          <TableCell>{item.duration_seconds == null ? "—" : `${item.duration_seconds}s`}</TableCell>
-          <TableCell>{item.outcome || item.summary || "Awaiting provider update"}</TableCell>
+          <TableCell>
+            <span className="tabular-nums font-medium">{item.duration_seconds == null ? "—" : `${item.duration_seconds}s`}</span>
+            {item.cost_cents != null && (
+              <span className="block text-xs text-[hsl(var(--muted-foreground))]">
+                ${(item.cost_cents / 100).toFixed(2)}
+              </span>
+            )}
+          </TableCell>
+          <TableCell>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-xs text-[hsl(var(--foreground))]">{item.outcome || item.summary || "Awaiting provider update"}</span>
+              {item.sentiment && (
+                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                  item.sentiment.toLowerCase() === "positive"
+                    ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
+                    : item.sentiment.toLowerCase() === "negative"
+                      ? "bg-rose-500/10 text-rose-600 border-rose-500/20"
+                      : "bg-sky-500/10 text-sky-600 border-sky-500/20"
+                }`} data-testid={`badge-sentiment-${item.id}`}>
+                  {item.sentiment}
+                </span>
+              )}
+            </div>
+            {item.disconnection_reason && item.status === "failed" && (
+              <span className="block text-[11px] text-[hsl(var(--destructive))]">
+                {item.disconnection_reason.replaceAll("_", " ")}
+              </span>
+            )}
+          </TableCell>
           <TableCell><button onClick={() => setSelected(item.id)}
             className="inline-flex items-center gap-1 text-sm text-[hsl(var(--primary))]"
             data-testid={`button-view-call-${item.id}`}>
@@ -121,16 +159,141 @@ export default function CallsPage() {
               <div><dt className="text-[hsl(var(--muted-foreground))]">Status</dt><dd className="font-semibold">{call.data.status.replaceAll("_", " ")}</dd></div>
               <div><dt className="text-[hsl(var(--muted-foreground))]">Provider</dt><dd>{call.data.provider || "—"}</dd></div>
               <div><dt className="text-[hsl(var(--muted-foreground))]">Started</dt><dd>{formatDate(call.data.started_at)}</dd></div>
-              <div><dt className="text-[hsl(var(--muted-foreground))]">Duration</dt><dd>{call.data.duration_seconds == null ? "—" : `${call.data.duration_seconds}s`}</dd></div>
-              <div><dt className="text-[hsl(var(--muted-foreground))]">Appointment</dt><dd>{call.data.booked ? "Booked" : "Not booked"}</dd></div>
-              <div><dt className="text-[hsl(var(--muted-foreground))]">Transfer</dt><dd>{call.data.transferred ? "Reported" : "Not reported"}</dd></div>
+              <div>
+                <dt className="text-[hsl(var(--muted-foreground))]">Duration &amp; Cost</dt>
+                <dd className="font-semibold">
+                  {call.data.duration_seconds == null ? "—" : `${call.data.duration_seconds}s`}
+                  {call.data.cost_cents != null && ` ($${(call.data.cost_cents / 100).toFixed(2)})`}
+                </dd>
+              </div>
+              <div><dt className="text-[hsl(var(--muted-foreground))]">Sentiment</dt><dd className="font-semibold capitalize">{call.data.sentiment || "—"}</dd></div>
+              <div><dt className="text-[hsl(var(--muted-foreground))]">Success State</dt><dd>{call.data.call_successful != null ? (call.data.call_successful ? "Successful" : "Incomplete") : "—"}</dd></div>
+              <div><dt className="text-[hsl(var(--muted-foreground))]">Disconnection</dt><dd className="text-xs">{call.data.disconnection_reason ? call.data.disconnection_reason.replaceAll("_", " ") : "—"}</dd></div>
+              <div><dt className="text-[hsl(var(--muted-foreground))]">Transfer / Appt</dt><dd>{call.data.booked ? "Booked" : call.data.transferred ? "Transferred" : "None"}</dd></div>
             </dl>
-            <div><h3 className="font-semibold">Outcome</h3><p className="mt-1 whitespace-pre-wrap">{call.data.outcome || "Awaiting provider update"}</p></div>
-            <div><h3 className="font-semibold">Summary</h3><p className="mt-1 whitespace-pre-wrap">{call.data.summary || "No summary received yet."}</p></div>
+
+            {/* Audio Recording Playback */}
+            <div className="space-y-2 rounded-lg border border-[hsl(var(--border))] p-4 bg-[hsl(var(--card))]" data-testid="section-call-recording">
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-xs uppercase tracking-wider text-[hsl(var(--muted-foreground))] flex items-center gap-1.5">
+                  <Volume2 size={14} className="text-[hsl(var(--primary))]" />
+                  Call Audio Recording
+                </h3>
+                {call.data.recording_url && (
+                  <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                    Verified
+                  </span>
+                )}
+              </div>
+              {call.data.recording_url || call.data.has_recording ? (
+                <div className="mt-2">
+                  <audio
+                    controls
+                    preload="metadata"
+                    src={call.data.recording_url ?? `/api/calls/${call.data.id}/recording`}
+                    className="w-full h-10 rounded-md"
+                    data-testid="audio-recording-player"
+                  />
+                  <p className="text-[11px] text-[hsl(var(--muted-foreground))] mt-1">
+                    Authenticated audio playback streamed directly from secure workspace storage.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-xs text-[hsl(var(--muted-foreground))] mt-1" data-testid="recording-unavailable">
+                  No recording audio available for this call.
+                </p>
+              )}
+            </div>
+
+            {/* Conversation Transcript */}
+            <div className="space-y-3 rounded-lg border border-[hsl(var(--border))] p-4 bg-[hsl(var(--card))]" data-testid="section-call-transcript">
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-xs uppercase tracking-wider text-[hsl(var(--muted-foreground))] flex items-center gap-1.5">
+                  <FileText size={14} className="text-[hsl(var(--primary))]" />
+                  Conversation Transcript
+                </h3>
+                {call.data.transcript_json?.length ? (
+                  <span className="text-[11px] text-[hsl(var(--muted-foreground))]">
+                    {call.data.transcript_json.length} turns recorded
+                  </span>
+                ) : null}
+              </div>
+
+              {call.data.transcript_json && Array.isArray(call.data.transcript_json) && call.data.transcript_json.length > 0 ? (
+                <div className="space-y-3 max-h-[350px] overflow-y-auto pr-1" data-testid="container-transcript-turns">
+                  {call.data.transcript_json.map((turn, idx) => {
+                    const isAgent = turn.role === "agent" || turn.role === "ai" || turn.role === "operator";
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex gap-2.5 ${isAgent ? "justify-end" : "justify-start"}`}
+                        data-testid={`transcript-turn-${turn.role ?? "speaker"}`}
+                      >
+                        {!isAgent && (
+                          <div className="flex-shrink-0 h-6 w-6 rounded-full bg-blue-500/15 text-blue-600 flex items-center justify-center">
+                            <User size={13} />
+                          </div>
+                        )}
+                        <div
+                          className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs ${
+                            isAgent
+                              ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] rounded-tr-sm"
+                              : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] rounded-tl-sm border border-[hsl(var(--border))/0.6]"
+                          }`}
+                        >
+                          <p className="font-semibold text-[10px] opacity-75 mb-0.5">
+                            {isAgent ? "AI Assistant (Agent)" : call.data?.lead_name || "Caller"}
+                          </p>
+                          <p className="leading-relaxed whitespace-pre-wrap">{String(turn.content ?? "")}</p>
+                        </div>
+                        {isAgent && (
+                          <div className="flex-shrink-0 h-6 w-6 rounded-full bg-[hsl(var(--primary))/0.15] text-[hsl(var(--primary))] flex items-center justify-center">
+                            <Bot size={13} />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : call.data.transcript ? (
+                <div className="rounded-md bg-[hsl(var(--muted))] p-3 text-xs leading-relaxed whitespace-pre-wrap font-sans max-h-[350px] overflow-y-auto" data-testid="container-plaintext-transcript">
+                  {call.data.transcript}
+                </div>
+              ) : (
+                <p className="text-xs text-[hsl(var(--muted-foreground))]" data-testid="transcript-unavailable">
+                  No conversation transcript recorded for this call yet.
+                </p>
+              )}
+            </div>
+
+            {/* Structured Summary & Outcome */}
+            <div>
+              <h3 className="font-semibold">Outcome</h3>
+              <p className="mt-1 whitespace-pre-wrap" data-testid="call-outcome-text">{call.data.outcome || "Awaiting provider update"}</p>
+            </div>
+            <div>
+              <h3 className="font-semibold">Summary</h3>
+              <p className="mt-1 whitespace-pre-wrap" data-testid="call-summary-text">{call.data.summary || "No summary received yet."}</p>
+            </div>
+
+            {/* Custom Analysis Data if present */}
+            {call.data.custom_analysis && Object.keys(call.data.custom_analysis).length > 0 && (
+              <div className="space-y-2 rounded-lg border border-[hsl(var(--border))] p-4 bg-[hsl(var(--card))]" data-testid="section-custom-analysis">
+                <h3 className="font-semibold text-xs uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+                  Custom Analysis Data
+                </h3>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  {Object.entries(call.data.custom_analysis).map(([key, val]) => (
+                    <div key={key} className="rounded border border-[hsl(var(--border))] p-2 bg-[hsl(var(--background))]">
+                      <span className="text-[hsl(var(--muted-foreground))] block font-medium capitalize">{key.replaceAll("_", " ")}</span>
+                      <span className="font-semibold text-[hsl(var(--foreground))]">{String(val ?? "—")}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {call.data.error_state && <p className="text-[hsl(var(--destructive))]">{call.data.error_state}</p>}
-            <p className="rounded-md bg-[hsl(var(--muted))] p-3 text-xs text-[hsl(var(--muted-foreground))]">
-              Recording and transcript are unavailable in this workspace. Contact the operator for provider records.
-            </p>
             {call.data.status === "uncertain" && <p className="rounded-md border border-[hsl(var(--border))] p-3">
               Retell may have accepted this request. Check the provider call log and reconcile the outcome before another call.
             </p>}

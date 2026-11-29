@@ -105,7 +105,17 @@ export interface ReconcileAndBillInput {
   durationMs?: number | null;
   disconnectionReason?: string | null;
   transcript?: string | null;
+  transcriptJson?: Array<Record<string, unknown>> | null;
+  recordingUrl?: string | null;
   analysis?: string | null;
+  analysisData?: {
+    summary?: string | null;
+    user_sentiment?: string | null;
+    call_successful?: boolean | null;
+    call_outcome?: string | null;
+    custom_analysis_data?: Record<string, unknown> | null;
+    cost_cents?: number | null;
+  } | null;
   sourceEvent: string;
 }
 
@@ -192,7 +202,33 @@ export async function reconcileCallAndBillUnderLock(
   }
 
   const currentMetadata = (call.metadata ?? {}) as Record<string, unknown>;
+  const prevAnalysis = (currentMetadata.call_analysis ?? {}) as Record<string, unknown>;
+  let nextAnalysis = { ...prevAnalysis };
+  if (input.analysisData) {
+    nextAnalysis = {
+      ...prevAnalysis,
+      ...(input.analysisData.summary ? { summary: input.analysisData.summary } : {}),
+      ...(input.analysisData.user_sentiment ? { user_sentiment: input.analysisData.user_sentiment } : {}),
+      ...(input.analysisData.call_successful !== undefined && input.analysisData.call_successful !== null ? { call_successful: input.analysisData.call_successful } : {}),
+      ...(input.analysisData.call_outcome ? { call_outcome: input.analysisData.call_outcome } : {}),
+      ...(input.analysisData.custom_analysis_data ? {
+        custom_analysis_data: {
+          ...((prevAnalysis.custom_analysis_data ?? {}) as Record<string, unknown>),
+          ...input.analysisData.custom_analysis_data,
+        },
+      } : {}),
+      ...(input.analysisData.cost_cents !== undefined && input.analysisData.cost_cents !== null ? { cost_cents: input.analysisData.cost_cents } : {}),
+    };
+  }
+
+  // Cost calculation if not already present
+  if (nextAnalysis.cost_cents === undefined && typeof nextDuration === "number" && nextDuration > 0) {
+    nextAnalysis.cost_cents = Math.round(Math.ceil(nextDuration / 60) * VOICE_COST_PER_MINUTE * 100);
+  }
+
   const isTerminalNow = nextStatus === "completed" || nextStatus === "failed";
+  const nextSummary = input.analysisData?.summary ?? input.analysis ?? call.summary;
+  const nextOutcome = input.analysisData?.call_outcome ?? call.outcome;
 
   const [updatedCall] = await tx
     .update(callsTable)
@@ -203,9 +239,13 @@ export async function reconcileCallAndBillUnderLock(
       endedAt: isTerminalNow ? (call.endedAt ?? new Date()) : null,
       disconnectionReason: nextDisconnection,
       transcript: input.transcript ?? call.transcript,
-      summary: input.analysis ?? call.summary,
+      transcriptJson: input.transcriptJson ?? call.transcriptJson,
+      recordingUrl: input.recordingUrl ?? call.recordingUrl,
+      summary: nextSummary,
+      outcome: nextOutcome,
       metadata: {
         ...currentMetadata,
+        call_analysis: nextAnalysis,
         ...(isTerminalNow ? { operator_stop_pending: false, operator_stop_ambiguous: false } : {}),
       },
     })

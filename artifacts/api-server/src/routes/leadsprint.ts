@@ -378,11 +378,40 @@ async function getAppointmentDto(row: typeof appointmentsTable.$inferSelect, bus
 
 async function getCallDto(row: typeof callsTable.$inferSelect) {
   const [contact] = await db.select().from(contactsTable).where(eq(contactsTable.id, row.contactId));
+  const meta = (row.metadata ?? {}) as Record<string, unknown>;
+  const analysis = (meta.call_analysis ?? {}) as Record<string, unknown>;
+
+  const durationSec = row.durationSeconds;
+  const costCents = typeof analysis.cost_cents === "number"
+    ? analysis.cost_cents
+    : typeof durationSec === "number" && durationSec > 0
+      ? Math.round(Math.ceil(durationSec / 60) * VOICE_COST_PER_MINUTE * 100)
+      : null;
+
   return {
-    id: row.id, lead_id: row.leadId, lead_name: contact?.name ?? "Unknown lead", phone: contact?.phone ?? "",
-    provider: row.provider, status: row.status, started_at: iso(row.startedAt), ended_at: iso(row.endedAt),
-    duration_seconds: row.durationSeconds, summary: row.summary, outcome: row.outcome,
-    transferred: row.transferred, booked: row.booked, error_state: row.errorState,
+    id: row.id,
+    lead_id: row.leadId,
+    lead_name: contact?.name ?? "Unknown lead",
+    phone: contact?.phone ?? "",
+    provider: row.provider,
+    status: row.status as "queued" | "in_progress" | "completed" | "failed" | "uncertain" | "policy_blocked",
+    started_at: iso(row.startedAt),
+    ended_at: iso(row.endedAt),
+    duration_seconds: row.durationSeconds,
+    summary: row.summary,
+    outcome: row.outcome,
+    transferred: row.transferred,
+    booked: row.booked,
+    error_state: row.errorState,
+    transcript: row.transcript ?? null,
+    transcript_json: (row.transcriptJson ?? null) as Array<Record<string, unknown>> | null,
+    recording_url: row.recordingUrl ? `/api/calls/${row.id}/recording` : null,
+    has_recording: Boolean(row.recordingUrl),
+    disconnection_reason: row.disconnectionReason ?? null,
+    sentiment: typeof analysis.user_sentiment === "string" ? analysis.user_sentiment : null,
+    call_successful: typeof analysis.call_successful === "boolean" ? analysis.call_successful : null,
+    cost_cents: costCents,
+    custom_analysis: (analysis.custom_analysis_data ?? null) as Record<string, unknown> | null,
   };
 }
 
@@ -615,6 +644,57 @@ router.get("/calls/:id", requireRole(...READ_ROLES), async (req, res): Promise<v
   const [row] = await db.select().from(callsTable).where(and(eq(callsTable.id, params.data.id), eq(callsTable.businessId, BUSINESS_ID)));
   if (!row) { res.status(404).json({ error: "Call not found" }); return; }
   res.json(GetCallResponse.parse(await getCallDto(row)));
+});
+
+router.get("/calls/:id/recording", requireRole(...READ_ROLES), async (req, res): Promise<void> => {
+  const BUSINESS_ID = scopedBusinessId(req);
+  const callId = String(req.params.id);
+
+  const [row] = await db
+    .select({ id: callsTable.id, recordingUrl: callsTable.recordingUrl })
+    .from(callsTable)
+    .where(and(eq(callsTable.id, callId), eq(callsTable.businessId, BUSINESS_ID)))
+    .limit(1);
+
+  if (!row || !row.recordingUrl) {
+    res.status(404).json({ error: "Recording not found" });
+    return;
+  }
+
+  try {
+    const rangeHeader = req.get("range");
+    const upstreamRes = await fetch(row.recordingUrl, {
+      headers: {
+        ...(rangeHeader ? { range: rangeHeader } : {}),
+      },
+    });
+
+    if (!upstreamRes.ok && upstreamRes.status !== 206) {
+      res.status(502).json({ error: "Upstream audio recording unavailable" });
+      return;
+    }
+
+    res.status(upstreamRes.status);
+    const contentType = upstreamRes.headers.get("content-type") || "audio/mpeg";
+    const contentLength = upstreamRes.headers.get("content-length");
+    const contentRange = upstreamRes.headers.get("content-range");
+    const acceptRanges = upstreamRes.headers.get("accept-ranges");
+
+    res.setHeader("Content-Type", contentType);
+    if (contentLength) res.setHeader("Content-Length", contentLength);
+    if (contentRange) res.setHeader("Content-Range", contentRange);
+    if (acceptRanges) res.setHeader("Accept-Ranges", acceptRanges);
+
+    if (upstreamRes.body) {
+      const { Readable } = await import("node:stream");
+      Readable.fromWeb(upstreamRes.body as any).pipe(res);
+    } else {
+      res.end();
+    }
+  } catch (err) {
+    logger.error({ err, callId }, "Error proxying call recording audio");
+    res.status(502).json({ error: "Failed to stream audio recording" });
+  }
 });
 
 router.post("/calls/start", requireRole(...OPERATIONS_ROLES), async (req, res): Promise<void> => {
@@ -1413,10 +1493,10 @@ async function resolveConnectedServices(
   let calCreds: CalcomCredentialOverride | null = null;
   try {
     retellCreds = (await loadTenantProviderSecrets(db, businessId, "retell")) as RetellCredentialOverride | null;
-  } catch {}
+  } catch { }
   try {
     calCreds = (await loadTenantProviderSecrets(db, businessId, "calcom")) as CalcomCredentialOverride | null;
-  } catch {}
+  } catch { }
 
   // 1. Resolve active linked agent from agents table, falling back to business.retellAgentId
   let activeRetellAgentId: string | null = null;

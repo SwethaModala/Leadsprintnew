@@ -536,6 +536,130 @@ async function handleIntakeWebhook(req: Request, res: Response): Promise<void> {
 router.post("/webhooks/intake", handleIntakeWebhook);
 router.post("/webhooks/intake/:businessId", handleIntakeWebhook);
 
+function formatTranscriptObject(transcriptObject: unknown): string | null {
+  if (!Array.isArray(transcriptObject) || transcriptObject.length === 0) return null;
+  return transcriptObject
+    .map((item) => {
+      if (!item || typeof item !== "object") return "";
+      const t = item as Record<string, unknown>;
+      const role =
+        t.role === "agent" ? "Agent" : t.role === "user" ? "User" : String(t.role ?? "Speaker");
+      const content = typeof t.content === "string" ? t.content : "";
+      return `${role}: ${content}`;
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+function parseTranscriptText(transcriptText: string): Array<Record<string, unknown>> {
+  const lines = transcriptText.split("\n");
+  const turns: Array<Record<string, unknown>> = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/^(Agent|User|Caller|AI|Operator|System):\s*(.*)$/i);
+    if (match) {
+      const speaker = match[1].toLowerCase();
+      const role =
+        speaker === "agent" || speaker === "ai" || speaker === "operator" ? "agent" : "user";
+      turns.push({ role, content: match[2] });
+    } else {
+      turns.push({ role: "system", content: trimmed });
+    }
+  }
+  return turns;
+}
+
+export function extractTranscriptData(call: Record<string, unknown>): {
+  transcript: string | null;
+  transcriptJson: Array<Record<string, unknown>> | null;
+} {
+  let transcript = typeof call.transcript === "string" && call.transcript.trim() ? call.transcript.trim() : null;
+  let transcriptJson: Array<Record<string, unknown>> | null = null;
+
+  if (Array.isArray(call.transcript_object) && call.transcript_object.length > 0) {
+    transcriptJson = call.transcript_object as Array<Record<string, unknown>>;
+    if (!transcript) {
+      transcript = formatTranscriptObject(transcriptJson);
+    }
+  } else if (Array.isArray(call.transcript_with_tool_calls) && call.transcript_with_tool_calls.length > 0) {
+    transcriptJson = call.transcript_with_tool_calls as Array<Record<string, unknown>>;
+  } else if (transcript) {
+    const parsed = parseTranscriptText(transcript);
+    if (parsed.length > 0) {
+      transcriptJson = parsed;
+    }
+  }
+
+  return { transcript, transcriptJson };
+}
+
+export function extractCallAnalysisData(call: Record<string, unknown>): {
+  summary: string | null;
+  user_sentiment: string | null;
+  call_successful: boolean | null;
+  call_outcome: string | null;
+  custom_analysis_data: Record<string, unknown> | null;
+  cost_cents: number | null;
+} {
+  const analysisObj = (call.call_analysis && typeof call.call_analysis === "object" ? call.call_analysis : {}) as Record<string, unknown>;
+  const customData = (analysisObj.custom_analysis_data && typeof analysisObj.custom_analysis_data === "object"
+    ? analysisObj.custom_analysis_data
+    : (call.custom_analysis_data && typeof call.custom_analysis_data === "object" ? call.custom_analysis_data : null)) as Record<string, unknown> | null;
+
+  const summary = typeof analysisObj.call_summary === "string" && analysisObj.call_summary.trim()
+    ? analysisObj.call_summary.trim()
+    : typeof call.call_summary === "string" && call.call_summary.trim()
+      ? call.call_summary.trim()
+      : typeof call.call_analysis === "string" && call.call_analysis.trim()
+        ? call.call_analysis.trim()
+        : typeof call.summary === "string" && call.summary.trim()
+          ? call.summary.trim()
+          : null;
+
+  const user_sentiment = typeof analysisObj.user_sentiment === "string" && analysisObj.user_sentiment.trim()
+    ? analysisObj.user_sentiment.trim()
+    : typeof call.user_sentiment === "string" && call.user_sentiment.trim()
+      ? call.user_sentiment.trim()
+      : null;
+
+  const call_successful = typeof analysisObj.call_successful === "boolean"
+    ? analysisObj.call_successful
+    : typeof call.call_successful === "boolean"
+      ? call.call_successful
+      : null;
+
+  const call_outcome = typeof analysisObj.call_outcome === "string" && analysisObj.call_outcome.trim()
+    ? analysisObj.call_outcome.trim()
+    : typeof customData?.qualification_outcome === "string" && customData.qualification_outcome.trim()
+      ? customData.qualification_outcome.trim()
+      : typeof customData?.outcome === "string" && customData.outcome.trim()
+        ? customData.outcome.trim()
+        : typeof call.outcome === "string" && call.outcome.trim() && call.outcome !== "Queued"
+          ? call.outcome.trim()
+          : null;
+
+  let cost_cents: number | null = null;
+  if (typeof call.cost_cents === "number" && Number.isFinite(call.cost_cents)) {
+    cost_cents = call.cost_cents;
+  } else if (typeof call.call_cost === "number" && Number.isFinite(call.call_cost)) {
+    cost_cents = Math.round(call.call_cost * 100);
+  } else if (call.call_cost && typeof call.call_cost === "object") {
+    const cc = call.call_cost as Record<string, unknown>;
+    if (typeof cc.combined_cost === "number") cost_cents = Math.round(cc.combined_cost * 100);
+    else if (typeof cc.total_cost === "number") cost_cents = Math.round(cc.total_cost * 100);
+  }
+
+  return {
+    summary,
+    user_sentiment,
+    call_successful,
+    call_outcome,
+    custom_analysis_data: customData,
+    cost_cents,
+  };
+}
+
 router.post("/webhooks/retell", async (req, res): Promise<void> => {
   const config = providerConfig();
   const body = (req.body ?? {}) as Record<string, unknown>;
@@ -828,6 +952,9 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
       const disconnectionReason = typeof call.disconnection_reason === "string" ? call.disconnection_reason : undefined;
       const incomingDurationSec = typeof durationMs === "number" ? Math.max(0, Math.round(durationMs / 1000)) : null;
 
+      const initialTranscriptData = extractTranscriptData(call);
+      const initialAnalysisData = extractCallAnalysisData(call);
+
       let initialStatus = "in_progress";
       if (eventType === "call_started") {
         initialStatus = "in_progress";
@@ -859,13 +986,15 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
           connectedAt: startTimestampMs ? new Date(startTimestampMs) : null,
           endedAt: endTimestampMs ? new Date(endTimestampMs) : (initialStatus === "completed" || initialStatus === "failed" ? new Date() : null),
           durationSeconds: incomingDurationSec,
-          summary: typeof call.call_analysis === "string" ? call.call_analysis : "Retell call recorded.",
-          outcome: "Queued",
+          summary: initialAnalysisData.summary ?? (typeof call.call_analysis === "string" ? call.call_analysis : "Retell call recorded."),
+          outcome: initialAnalysisData.call_outcome ?? "Queued",
           disconnectionReason: disconnectionReason ?? null,
-          transcript: typeof call.transcript === "string" ? call.transcript : null,
+          transcript: initialTranscriptData.transcript,
+          transcriptJson: initialTranscriptData.transcriptJson,
           recordingUrl: typeof call.recording_url === "string" ? call.recording_url : null,
           metadata: {
             retell_agent_id: call.agent_id ?? null,
+            call_analysis: { ...initialAnalysisData },
             ...metadata,
           },
         })
@@ -916,7 +1045,21 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
         callRow.status = "in_progress";
       }
       reconcileResult = { billed: false, status: callRow.status, callId: callRow.id, isTerminal: false };
+    } else if (eventType === "transcript_updated") {
+      const transcriptData = extractTranscriptData(call);
+      if (transcriptData.transcript || transcriptData.transcriptJson) {
+        await tx
+          .update(callsTable)
+          .set({
+            transcript: transcriptData.transcript ?? callRow.transcript,
+            transcriptJson: transcriptData.transcriptJson ?? callRow.transcriptJson,
+          })
+          .where(eq(callsTable.id, callRow.id));
+      }
+      reconcileResult = { billed: false, status: callRow.status, callId: callRow.id, isTerminal: false };
     } else {
+      const transcriptData = extractTranscriptData(call);
+      const analysisData = extractCallAnalysisData(call);
       const res = await reconcileCallAndBillUnderLock(tx, {
         callId: callRow.id,
         businessId: resolvedBusinessId,
@@ -925,8 +1068,11 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
         endTimestampMs,
         durationMs,
         disconnectionReason,
-        transcript: typeof call.transcript === "string" ? call.transcript : undefined,
-        analysis: typeof call.call_analysis === "string" ? call.call_analysis : undefined,
+        transcript: transcriptData.transcript,
+        transcriptJson: transcriptData.transcriptJson,
+        recordingUrl: typeof call.recording_url === "string" ? call.recording_url : undefined,
+        analysis: analysisData.summary,
+        analysisData,
         sourceEvent: `webhook:${eventType}`,
       });
 

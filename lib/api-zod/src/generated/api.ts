@@ -445,7 +445,16 @@ export const GetCallsResponseItem = zod.object({
   "outcome": zod.string(),
   "transferred": zod.boolean(),
   "booked": zod.boolean(),
-  "error_state": zod.string().nullable()
+  "error_state": zod.string().nullable(),
+  "transcript": zod.string().nullish(),
+  "transcript_json": zod.array(zod.record(zod.string(), zod.unknown())).nullish(),
+  "recording_url": zod.string().nullish(),
+  "has_recording": zod.boolean().optional(),
+  "disconnection_reason": zod.string().nullish(),
+  "sentiment": zod.string().nullish(),
+  "call_successful": zod.boolean().nullish(),
+  "cost_cents": zod.number().nullish(),
+  "custom_analysis": zod.record(zod.string(), zod.unknown()).nullish()
 })
 export const GetCallsResponse = zod.array(GetCallsResponseItem)
 
@@ -505,7 +514,16 @@ export const StartCallResponse = zod.object({
   "outcome": zod.string(),
   "transferred": zod.boolean(),
   "booked": zod.boolean(),
-  "error_state": zod.string().nullable()
+  "error_state": zod.string().nullable(),
+  "transcript": zod.string().nullish(),
+  "transcript_json": zod.array(zod.record(zod.string(), zod.unknown())).nullish(),
+  "recording_url": zod.string().nullish(),
+  "has_recording": zod.boolean().optional(),
+  "disconnection_reason": zod.string().nullish(),
+  "sentiment": zod.string().nullish(),
+  "call_successful": zod.boolean().nullish(),
+  "cost_cents": zod.number().nullish(),
+  "custom_analysis": zod.record(zod.string(), zod.unknown()).nullish()
 })
 
 
@@ -530,8 +548,27 @@ export const GetCallResponse = zod.object({
   "outcome": zod.string(),
   "transferred": zod.boolean(),
   "booked": zod.boolean(),
-  "error_state": zod.string().nullable()
+  "error_state": zod.string().nullable(),
+  "transcript": zod.string().nullish(),
+  "transcript_json": zod.array(zod.record(zod.string(), zod.unknown())).nullish(),
+  "recording_url": zod.string().nullish(),
+  "has_recording": zod.boolean().optional(),
+  "disconnection_reason": zod.string().nullish(),
+  "sentiment": zod.string().nullish(),
+  "call_successful": zod.boolean().nullish(),
+  "cost_cents": zod.number().nullish(),
+  "custom_analysis": zod.record(zod.string(), zod.unknown()).nullish()
 })
+
+
+/**
+ * @summary Stream audio recording for a call
+ */
+export const GetCallRecordingParams = zod.object({
+  "id": zod.coerce.string()
+})
+
+export const GetCallRecordingResponse = zod.unknown()
 
 
 /**
@@ -592,7 +629,16 @@ export const CancelQueuedCallResponse = zod.object({
   "outcome": zod.string(),
   "transferred": zod.boolean(),
   "booked": zod.boolean(),
-  "error_state": zod.string().nullable()
+  "error_state": zod.string().nullable(),
+  "transcript": zod.string().nullish(),
+  "transcript_json": zod.array(zod.record(zod.string(), zod.unknown())).nullish(),
+  "recording_url": zod.string().nullish(),
+  "has_recording": zod.boolean().optional(),
+  "disconnection_reason": zod.string().nullish(),
+  "sentiment": zod.string().nullish(),
+  "call_successful": zod.boolean().nullish(),
+  "cost_cents": zod.number().nullish(),
+  "custom_analysis": zod.record(zod.string(), zod.unknown()).nullish()
 })
 
 
@@ -629,7 +675,16 @@ export const RetryCallResponse = zod.object({
   "outcome": zod.string(),
   "transferred": zod.boolean(),
   "booked": zod.boolean(),
-  "error_state": zod.string().nullable()
+  "error_state": zod.string().nullable(),
+  "transcript": zod.string().nullish(),
+  "transcript_json": zod.array(zod.record(zod.string(), zod.unknown())).nullish(),
+  "recording_url": zod.string().nullish(),
+  "has_recording": zod.boolean().optional(),
+  "disconnection_reason": zod.string().nullish(),
+  "sentiment": zod.string().nullish(),
+  "call_successful": zod.boolean().nullish(),
+  "cost_cents": zod.number().nullish(),
+  "custom_analysis": zod.record(zod.string(), zod.unknown()).nullish()
 })
 
 

@@ -5,7 +5,9 @@
  * LeadSprint operator console API
  * OpenAPI spec version: 0.1.0
  */
+import type { CallCustomAnalysis } from './callCustomAnalysis';
 import type { CallStatus } from './callStatus';
+import type { CallTranscriptJsonItem } from './callTranscriptJsonItem';
 
 export interface Call {
   id: string;
@@ -26,4 +28,21 @@ export interface Call {
   booked: boolean;
   /** @nullable */
   error_state: string | null;
+  /** @nullable */
+  transcript?: string | null;
+  /** @nullable */
+  transcript_json?: CallTranscriptJsonItem[] | null;
+  /** @nullable */
+  recording_url?: string | null;
+  has_recording?: boolean;
+  /** @nullable */
+  disconnection_reason?: string | null;
+  /** @nullable */
+  sentiment?: string | null;
+  /** @nullable */
+  call_successful?: boolean | null;
+  /** @nullable */
+  cost_cents?: number | null;
+  /** @nullable */
+  custom_analysis?: CallCustomAnalysis;
 }

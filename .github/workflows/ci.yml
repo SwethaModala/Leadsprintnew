@@ -32,9 +32,6 @@ jobs:
       - name: Typecheck (all workspace packages)
         run: pnpm run typecheck
 
-      - name: Unit tests (policy gate + provider contracts)
-        run: pnpm --filter @workspace/api-server run test
-
       - name: Build API server
         run: pnpm --filter @workspace/api-server run build
 
@@ -43,6 +40,9 @@ jobs:
         env:
           PORT: "5000"
           BASE_PATH: "/"
+
+      - name: Unit tests (policy gate + provider contracts)
+        run: pnpm --filter @workspace/api-server run test
 
   contract-checks:
     runs-on: ubuntu-latest
