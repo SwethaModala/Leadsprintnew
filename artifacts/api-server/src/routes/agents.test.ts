@@ -481,6 +481,73 @@ describe("Phase 3 Agents API", () => {
       expect(listPhone.body.phone_numbers).toHaveLength(1);
     });
 
+    it("persists inbound/outbound agent assignments and does not overwrite with nulls on sync", async () => {
+      const app = buildApp();
+
+      // 1. Create and link agent directly in DB
+      const agentId = "agt_test_sync_persist_1";
+      await db.insert(agentsTable).values({
+        id: agentId,
+        businessId: BIZ_A,
+        name: "Assigned Agent",
+        useCase: "real_estate",
+        status: "active",
+        retellAgentId: "agent_retell_synced_99",
+      });
+
+      // 2. Initial sync with inbound and outbound agents provided by Retell
+      vi.spyOn(retellService, "listRetellPhoneNumbers").mockResolvedValueOnce([
+        {
+          phone_number: "+14155559999",
+          nickname: "Synced Line",
+          inbound_agent_id: "agent_retell_synced_99",
+          outbound_agent_id: "agent_retell_synced_99",
+        },
+      ]);
+
+      const syncRes1 = await request(app)
+        .post("/api/phone-numbers/sync")
+        .set("x-test-business-id", BIZ_A)
+        .set("x-test-user-id", USER_A_ADMIN)
+        .set("x-test-role", "admin");
+
+      expect(syncRes1.status).toBe(200);
+      expect(syncRes1.body.phone_numbers[0].inbound_agent_id).toBe(agentId);
+      expect(syncRes1.body.phone_numbers[0].outbound_agent_id).toBe(agentId);
+      expect(syncRes1.body.phone_numbers[0].is_active).toBe(true);
+
+      // Verify retellSyncedAt in database
+      const [pnRow] = await db
+        .select()
+        .from(phoneNumbersTable)
+        .where(eq(phoneNumbersTable.e164Number, "+14155559999"));
+      expect(pnRow).toBeDefined();
+      expect(pnRow.retellSyncedAt).toBeInstanceOf(Date);
+      expect(pnRow.inboundAgentId).toBe(agentId);
+      expect(pnRow.outboundAgentId).toBe(agentId);
+
+      // 3. Second sync with null agent assignments (must NOT overwrite existing valid assignments)
+      vi.spyOn(retellService, "listRetellPhoneNumbers").mockResolvedValueOnce([
+        {
+          phone_number: "+14155559999",
+          nickname: "Synced Line Updated",
+          inbound_agent_id: null as any,
+          outbound_agent_id: null as any,
+        },
+      ]);
+
+      const syncRes2 = await request(app)
+        .post("/api/phone-numbers/sync")
+        .set("x-test-business-id", BIZ_A)
+        .set("x-test-user-id", USER_A_ADMIN)
+        .set("x-test-role", "admin");
+
+      expect(syncRes2.status).toBe(200);
+      expect(syncRes2.body.phone_numbers[0].inbound_agent_id).toBe(agentId);
+      expect(syncRes2.body.phone_numbers[0].outbound_agent_id).toBe(agentId);
+      expect(syncRes2.body.phone_numbers[0].nickname).toBe("Synced Line Updated");
+    });
+
     it("prevents cross-tenant modification of phone numbers", async () => {
       const app = buildApp();
       // Insert phone number for Tenant A

@@ -18,6 +18,7 @@ import {
 } from "@workspace/db";
 import { requireRole } from "../middlewares/rbac";
 import { loadTenantProviderSecrets } from "../lib/security";
+import { normalizePhone } from "../lib/suppression";
 import {
   listRetellAgents,
   createRetellAgentPair,
@@ -758,29 +759,67 @@ router.get("/phone-numbers", async (req, res, next) => {
 // ------ POST /phone-numbers/sync -------------------------------------------
 router.post("/phone-numbers/sync", requireRole("admin", "owner"), async (req, res, next) => {
   try {
-    const apiKey = await getTenantRetellKey(req.leadSprintBusinessId!);
+    const businessId = req.leadSprintBusinessId!;
+    const apiKey = await getTenantRetellKey(businessId);
     const remoteNums = await listRetellPhoneNumbers(apiKey);
+
+    const localAgents = await db
+      .select({ id: agentsTable.id, retellAgentId: agentsTable.retellAgentId })
+      .from(agentsTable)
+      .where(eq(agentsTable.businessId, businessId));
+
+    const retellToLocalAgentMap = new Map<string, string>();
+    for (const a of localAgents) {
+      if (a.retellAgentId) {
+        retellToLocalAgentMap.set(a.retellAgentId, a.id);
+      }
+    }
 
     const upserted: Array<typeof phoneNumbersTable.$inferSelect> = [];
 
     for (const rn of remoteNums) {
-      const phoneNumberId = id("pn");
+      const normalizedNum = normalizePhone(rn.phone_number);
+      const [existing] = await db
+        .select()
+        .from(phoneNumbersTable)
+        .where(eq(phoneNumbersTable.e164Number, normalizedNum))
+        .limit(1);
+
+      // Resolve inbound agent ID
+      let resolvedInboundId: string | null = existing?.inboundAgentId ?? null;
+      if (rn.inbound_agent_id) {
+        const mapped = retellToLocalAgentMap.get(rn.inbound_agent_id);
+        if (mapped) resolvedInboundId = mapped;
+      }
+
+      // Resolve outbound agent ID
+      let resolvedOutboundId: string | null = existing?.outboundAgentId ?? null;
+      if (rn.outbound_agent_id) {
+        const mapped = retellToLocalAgentMap.get(rn.outbound_agent_id);
+        if (mapped) resolvedOutboundId = mapped;
+      }
+
+      const phoneNumberId = existing?.id ?? id("pn");
       const [row] = await db
         .insert(phoneNumbersTable)
         .values({
           id: phoneNumberId,
-          businessId: req.leadSprintBusinessId!,
-          e164Number: rn.phone_number,
-          nickname: rn.nickname ?? null,
+          businessId,
+          e164Number: normalizedNum,
+          nickname: rn.nickname ?? existing?.nickname ?? null,
           status: "active",
           provider: "retell",
+          inboundAgentId: resolvedInboundId,
+          outboundAgentId: resolvedOutboundId,
           retellSyncedAt: new Date(),
         })
         .onConflictDoUpdate({
           target: phoneNumbersTable.e164Number,
           set: {
-            nickname: rn.nickname ?? null,
+            nickname: rn.nickname ?? sql`${phoneNumbersTable.nickname}`,
             status: "active",
+            inboundAgentId: resolvedInboundId,
+            outboundAgentId: resolvedOutboundId,
             retellSyncedAt: new Date(),
             updatedAt: new Date(),
           },

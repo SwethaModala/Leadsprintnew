@@ -1,14 +1,16 @@
 import crypto from "node:crypto";
 import { Router, type IRouter, type Request, type Response } from "express";
-import { and, eq, or, sql } from "drizzle-orm";
+import { and, desc, eq, or, sql } from "drizzle-orm";
 import {
   activitiesTable,
+  agentsTable,
   appointmentsTable,
   businessesTable,
   callsTable,
   contactsTable,
   db as defaultDb,
   leadsTable,
+  phoneNumbersTable,
   providerEventsTable,
 } from "@workspace/db";
 import { normalizePhone, samePhone, suppressContact } from "../lib/suppression";
@@ -381,8 +383,8 @@ async function handleIntakeWebhook(req: Request, res: Response): Promise<void> {
       : "unknown";
   const consentCategory =
     body.consent_category === "transactional" ||
-    body.consent_category === "promotional" ||
-    body.consent_category === "inquiry"
+      body.consent_category === "promotional" ||
+      body.consent_category === "inquiry"
       ? body.consent_category
       : "inquiry";
 
@@ -492,11 +494,11 @@ async function handleIntakeWebhook(req: Request, res: Response): Promise<void> {
   const queued = outOfArea
     ? null
     : await enqueueCallForLead({
-        businessId,
-        leadId,
-        idempotencyKey: intakeIdempotencyKey(leadId),
-        source: "intake",
-      });
+      businessId,
+      leadId,
+      idempotencyKey: intakeIdempotencyKey(leadId),
+      source: "intake",
+    });
 
   let callState: { call_id?: string; status: string; detail?: string } = {
     status: "not_queued",
@@ -537,46 +539,185 @@ router.post("/webhooks/intake/:businessId", handleIntakeWebhook);
 router.post("/webhooks/retell", async (req, res): Promise<void> => {
   const config = providerConfig();
   const body = (req.body ?? {}) as Record<string, unknown>;
-  // Retell's real envelope is { event, call: {...} } — pull call fields
-  // from the nested object, not the top level.
   const call = extractRetellCall(body);
   const callId = typeof call.call_id === "string" ? call.call_id : "";
-  const metadata = (call.metadata && typeof call.metadata === "object" ? call.metadata : {}) as Record<string, unknown>;
-  const businessId = typeof metadata.business_id === "string" ? metadata.business_id : "";
+  if (!callId) {
+    res.status(400).json({ error: "call.call_id is required" });
+    return;
+  }
 
-  let tenantRetell: RetellCredentialOverride | null = null;
-  if (businessId) {
-    try {
-      tenantRetell = (await loadTenantProviderSecrets(db, businessId, "retell")) as RetellCredentialOverride | null;
-    } catch {
-      res.status(401).json({ error: "Invalid Retell signature" });
+  const rawDirection = typeof call.direction === "string"
+    ? call.direction
+    : typeof call.call_type === "string" && call.call_type.startsWith("inbound")
+      ? "inbound"
+      : "outbound";
+  const metadata = (call.metadata && typeof call.metadata === "object" ? call.metadata : {}) as Record<string, unknown>;
+  const metadataBusinessId = typeof metadata.business_id === "string" && metadata.business_id.trim()
+    ? metadata.business_id.trim()
+    : null;
+
+  const rawTo = typeof call.to_number === "string" ? call.to_number : "";
+  const rawFrom = typeof call.from_number === "string" ? call.from_number : "";
+  const normTo = rawTo ? normalizePhone(rawTo) : "";
+  const normFrom = rawFrom ? normalizePhone(rawFrom) : "";
+
+  // 1. Check if call already exists in callsTable
+  const [existingCall] = await db
+    .select()
+    .from(callsTable)
+    .where(and(eq(callsTable.provider, "Retell"), eq(callsTable.providerCallId, callId)))
+    .limit(1);
+
+  let resolvedBusinessId: string | null = null;
+  let matchedPhone: typeof phoneNumbersTable.$inferSelect | null = null;
+  let callDirection: "inbound" | "outbound" = rawDirection === "inbound" ? "inbound" : "outbound";
+  let counterpartyNumber = callDirection === "inbound" ? normFrom : normTo;
+  let isUnmatchedOrphan = false;
+
+  if (existingCall) {
+    if (metadataBusinessId && metadataBusinessId !== existingCall.businessId) {
+      // Call does not belong to the metadata workspace; treat as unmatched for that workspace
+      resolvedBusinessId = metadataBusinessId;
+      isUnmatchedOrphan = true;
+    } else {
+      resolvedBusinessId = existingCall.businessId;
+      callDirection = existingCall.direction === "inbound" ? "inbound" : "outbound";
+      counterpartyNumber = callDirection === "inbound" ? normFrom : normTo;
+    }
+  } else {
+    // 2. Resolve via provisioned phone number in phoneNumbersTable
+    const candidateNumbers = Array.from(new Set([normTo, normFrom].filter(Boolean)));
+    const matchedPhoneNumbers = candidateNumbers.length > 0
+      ? await db
+        .select()
+        .from(phoneNumbersTable)
+        .where(or(...candidateNumbers.map((n) => eq(phoneNumbersTable.e164Number, n))))
+      : [];
+
+    const distinctTenants = Array.from(new Set(matchedPhoneNumbers.map((p) => p.businessId)));
+    if (distinctTenants.length > 1) {
+      res.status(409).json({ error: "Ambiguous phone number attribution across multiple workspaces" });
       return;
     }
+
+    if (matchedPhoneNumbers.length >= 1) {
+      // If one matches exactly according to direction, prefer that; otherwise pick matching record
+      if (callDirection === "inbound") {
+        matchedPhone = matchedPhoneNumbers.find((p) => p.e164Number === normTo) ?? matchedPhoneNumbers[0];
+        if (matchedPhone.e164Number === normFrom && matchedPhone.e164Number !== normTo) {
+          callDirection = "outbound";
+        }
+      } else {
+        matchedPhone = matchedPhoneNumbers.find((p) => p.e164Number === normFrom) ?? matchedPhoneNumbers[0];
+        if (matchedPhone.e164Number === normTo && matchedPhone.e164Number !== normFrom) {
+          callDirection = "inbound";
+        }
+      }
+      counterpartyNumber = callDirection === "inbound" ? normFrom : normTo;
+      resolvedBusinessId = matchedPhone.businessId;
+
+      if (metadataBusinessId && metadataBusinessId !== resolvedBusinessId) {
+        res.status(403).json({ error: "Tenant metadata does not match phone number ownership" });
+        return;
+      }
+    } else {
+      // No phone number matched in phoneNumbersTable.
+      // If metadata.business_id was provided, check if it's an unmatched call for an existing business
+      if (metadataBusinessId) {
+        resolvedBusinessId = metadataBusinessId;
+        isUnmatchedOrphan = true;
+      } else {
+        res.status(404).json({ error: "Unknown phone number" });
+        return;
+      }
+    }
   }
+
+  // 3. Verify business exists
+  const [business] = await db
+    .select({ id: businessesTable.id, market: businessesTable.market })
+    .from(businessesTable)
+    .where(eq(businessesTable.id, resolvedBusinessId))
+    .limit(1);
+
+  if (!business) {
+    res.status(404).json({ error: "Unknown business_id" });
+    return;
+  }
+
+  // 4. Verify Retell HMAC signature using resolved tenant's credentials
+  let tenantRetell: RetellCredentialOverride | null = null;
+  try {
+    tenantRetell = (await loadTenantProviderSecrets(db, resolvedBusinessId, "retell")) as RetellCredentialOverride | null;
+  } catch {
+    res.status(401).json({ error: "Invalid Retell signature" });
+    return;
+  }
+
   const webhookKey =
     tenantRetell?.webhook_secret ??
     tenantRetell?.api_key ??
     config.retell.webhookSecret ??
     config.retell.apiKey;
+
   if (!verifyRetellSignature(rawBody(req), req.get("x-retell-signature"), webhookKey)) {
     res.status(401).json({ error: "Invalid Retell signature" });
     return;
   }
-  if (!callId || !businessId) {
-    res.status(400).json({ error: "call.call_id and call.metadata.business_id are required" });
-    return;
-  }
-  const [business] = await db.select({ id: businessesTable.id }).from(businessesTable).where(eq(businessesTable.id, businessId)).limit(1);
-  if (!business) {
-    // Without this check, an unknown business_id (malformed payload, stale
-    // metadata, or a bad-faith request that got past signature verification
-    // some other way) hits the providerEventsTable foreign-key constraint
-    // and throws a raw 500 instead of a clean rejection.
-    res.status(404).json({ error: "Unknown business_id" });
-    return;
-  }
+
   const eventType = typeof body.event === "string" ? body.event : "call_update";
   const rawExtEventId = eventId(req, body, eventType);
+
+  // 5. Handle unmatched orphan calls (no call row and no provisioned phone number matched)
+  if (isUnmatchedOrphan) {
+    const payloadHash = crypto.createHash("sha256").update(JSON.stringify(body)).digest("hex");
+    await db
+      .insert(providerEventsTable)
+      .values({
+        id: `event_${crypto.randomUUID().slice(0, 12)}`,
+        businessId: resolvedBusinessId,
+        provider: "Retell",
+        externalEventId: rawExtEventId,
+        payloadHash,
+        eventType: "unmatched_webhook",
+        payload: {
+          ...body,
+          unmatched_call_id: callId,
+          received_at: new Date().toISOString(),
+        },
+        processedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [
+          providerEventsTable.businessId,
+          providerEventsTable.provider,
+          providerEventsTable.externalEventId,
+        ],
+        set: {
+          payload: sql`jsonb_set(${providerEventsTable.payload}, '{latest_retry_at}', to_jsonb(${new Date().toISOString()}::text))`,
+        },
+        where: eq(providerEventsTable.eventType, "unmatched_webhook"),
+      });
+
+    res.status(202).json({ accepted: true, status: "unmatched", billed: false });
+    return;
+  }
+
+  // 6. Resolve associated agent
+  let resolvedAgentId: string | null = null;
+  if (typeof call.agent_id === "string" && call.agent_id) {
+    const [matchingAgent] = await db
+      .select({ id: agentsTable.id })
+      .from(agentsTable)
+      .where(and(eq(agentsTable.businessId, resolvedBusinessId), eq(agentsTable.retellAgentId, call.agent_id)))
+      .limit(1);
+    if (matchingAgent) {
+      resolvedAgentId = matchingAgent.id;
+    }
+  }
+  if (!resolvedAgentId && matchedPhone) {
+    resolvedAgentId = (callDirection === "inbound" ? matchedPhone.inboundAgentId : matchedPhone.outboundAgentId) ?? null;
+  }
 
   let reconcileResult: {
     billed: boolean;
@@ -590,52 +731,159 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
   };
 
   await db.transaction(async (tx) => {
-    // Standard lock hierarchy: 1. Lock call row
-    const [callRow] = await tx
+    // Check if call row already exists
+    let [callRow] = await tx
       .select()
       .from(callsTable)
-      .where(and(eq(callsTable.businessId, businessId), eq(callsTable.providerCallId, callId)))
+      .where(and(eq(callsTable.businessId, resolvedBusinessId), eq(callsTable.providerCallId, callId)))
       .for("update");
 
     if (!callRow) {
-      // Unmatched path: call row does not exist yet.
-      // Store as unmatched_webhook with payload; on conflict (redelivery), safely update latest_retry_at.
-      const payloadHash = crypto.createHash("sha256").update(JSON.stringify(body)).digest("hex");
+      const market = business.market === "IN" ? "IN" : "US";
+      const customerPhone = counterpartyNumber ? normalizePhone(counterpartyNumber, market) : "";
+
+      let contactId: string;
+      let leadId: string;
+
+      if (customerPhone) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${resolvedBusinessId} || ':' || ${customerPhone}))`);
+        const [existingContact] = await tx
+          .select()
+          .from(contactsTable)
+          .where(and(eq(contactsTable.businessId, resolvedBusinessId), eq(contactsTable.phone, customerPhone)))
+          .limit(1);
+
+        if (existingContact) {
+          contactId = existingContact.id;
+        } else {
+          contactId = `contact_${crypto.randomUUID().slice(0, 12)}`;
+          const callerName =
+            typeof metadata.customer_name === "string" && metadata.customer_name.trim()
+              ? metadata.customer_name.trim()
+              : typeof metadata.name === "string" && metadata.name.trim()
+                ? metadata.name.trim()
+                : typeof call.customer_name === "string" && call.customer_name.trim()
+                  ? call.customer_name.trim()
+                  : callDirection === "inbound"
+                    ? `Inbound Caller ${customerPhone.slice(-4)}`
+                    : `Contact ${customerPhone.slice(-4)}`;
+          await tx.insert(contactsTable).values({
+            id: contactId,
+            businessId: resolvedBusinessId,
+            name: callerName,
+            phone: customerPhone,
+            timezone: timezoneForPhoneNumber(customerPhone, market),
+            consentStatus: "unknown",
+            consentCategory: "inquiry",
+            consentSource: callDirection === "inbound" ? "inbound_call" : "retell_call",
+            dndStatus: "unknown",
+          });
+        }
+      } else {
+        contactId = `contact_${crypto.randomUUID().slice(0, 12)}`;
+        await tx.insert(contactsTable).values({
+          id: contactId,
+          businessId: resolvedBusinessId,
+          name: "Anonymous Caller",
+          phone: "unknown",
+          consentStatus: "unknown",
+          consentCategory: "inquiry",
+          consentSource: "inbound_call",
+          dndStatus: "unknown",
+        });
+      }
+
+      const [existingLead] = await tx
+        .select()
+        .from(leadsTable)
+        .where(and(eq(leadsTable.businessId, resolvedBusinessId), eq(leadsTable.contactId, contactId)))
+        .orderBy(desc(leadsTable.createdAt))
+        .limit(1);
+
+      if (existingLead) {
+        leadId = existingLead.id;
+      } else {
+        leadId = `lead_${crypto.randomUUID().slice(0, 12)}`;
+        await tx.insert(leadsTable).values({
+          id: leadId,
+          businessId: resolvedBusinessId,
+          contactId,
+          source: callDirection === "inbound" ? "Retell Inbound" : "Retell Outbound",
+          campaign: "Voice",
+          project: "General Inquiry",
+          propertyType: "Not specified",
+          budgetLabel: "Not specified",
+          location: "Not specified",
+          timeline: "Not specified",
+          intentScore: 50,
+          score: "warm",
+          status: "contacted",
+          nextAction: "Review call recording & notes",
+        });
+      }
+
+      const startTimestampMs = typeof call.start_timestamp === "number" ? call.start_timestamp : undefined;
+      const endTimestampMs = typeof call.end_timestamp === "number" ? call.end_timestamp : undefined;
+      const durationMs = typeof call.duration_ms === "number" ? call.duration_ms : undefined;
+      const disconnectionReason = typeof call.disconnection_reason === "string" ? call.disconnection_reason : undefined;
+      const incomingDurationSec = typeof durationMs === "number" ? Math.max(0, Math.round(durationMs / 1000)) : null;
+
+      let initialStatus = "in_progress";
+      if (eventType === "call_started") {
+        initialStatus = "in_progress";
+      } else if (eventType === "call_ended" || eventType === "call_analyzed") {
+        const isFailedReason = disconnectionReason && [
+          "dial_failed", "dial_busy", "dial_no_answer", "invalid_number", "error", "voicemail_reached"
+        ].includes(disconnectionReason);
+        initialStatus = isFailedReason ? "failed" : "completed";
+      }
+
+      const newCallId = `call_${crypto.randomUUID().slice(0, 12)}`;
       await tx
-        .insert(providerEventsTable)
+        .insert(callsTable)
         .values({
-          id: `event_${crypto.randomUUID().slice(0, 12)}`,
-          businessId,
+          id: newCallId,
+          businessId: resolvedBusinessId,
+          contactId,
+          leadId,
           provider: "Retell",
-          externalEventId: rawExtEventId,
-          payloadHash,
-          eventType: "unmatched_webhook",
-          payload: {
-            ...body,
-            unmatched_call_id: callId,
-            received_at: new Date().toISOString(),
+          providerCallId: callId,
+          idempotencyKey: `retell_${callId}`,
+          status: initialStatus,
+          direction: callDirection,
+          callerNumber: normFrom || null,
+          destinationNumber: normTo || null,
+          agentId: resolvedAgentId,
+          phoneNumberId: matchedPhone?.id ?? null,
+          startedAt: startTimestampMs ? new Date(startTimestampMs) : new Date(),
+          connectedAt: startTimestampMs ? new Date(startTimestampMs) : null,
+          endedAt: endTimestampMs ? new Date(endTimestampMs) : (initialStatus === "completed" || initialStatus === "failed" ? new Date() : null),
+          durationSeconds: incomingDurationSec,
+          summary: typeof call.call_analysis === "string" ? call.call_analysis : "Retell call recorded.",
+          outcome: "Queued",
+          disconnectionReason: disconnectionReason ?? null,
+          transcript: typeof call.transcript === "string" ? call.transcript : null,
+          recordingUrl: typeof call.recording_url === "string" ? call.recording_url : null,
+          metadata: {
+            retell_agent_id: call.agent_id ?? null,
+            ...metadata,
           },
-          processedAt: new Date(),
         })
-        .onConflictDoUpdate({
-          target: [
-            providerEventsTable.businessId,
-            providerEventsTable.provider,
-            providerEventsTable.externalEventId,
-          ],
-          set: {
-            payload: sql`jsonb_set(${providerEventsTable.payload}, '{latest_retry_at}', to_jsonb(${new Date().toISOString()}::text))`,
-          },
-          where: eq(providerEventsTable.eventType, "unmatched_webhook"),
+        .onConflictDoNothing({
+          target: [callsTable.businessId, callsTable.provider, callsTable.providerCallId],
         });
 
-      return;
+      const [locked] = await tx
+        .select()
+        .from(callsTable)
+        .where(and(eq(callsTable.businessId, resolvedBusinessId), eq(callsTable.providerCallId, callId)))
+        .for("update");
+      callRow = locked!;
     }
 
-    // Call row exists: record provider event idempotency
     const accepted = await acceptProviderEvent(
       {
-        businessId,
+        businessId: resolvedBusinessId,
         provider: "Retell",
         externalEventId: rawExtEventId,
         eventType,
@@ -645,7 +893,6 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
     );
 
     if (!accepted) {
-      // Duplicate delivery of an already processed event
       reconcileResult = { billed: false, status: callRow.status, callId: callRow.id };
       return;
     }
@@ -655,21 +902,44 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
     const durationMs = typeof call.duration_ms === "number" ? call.duration_ms : undefined;
     const disconnectionReason = typeof call.disconnection_reason === "string" ? call.disconnection_reason : undefined;
 
-    const res = await reconcileCallAndBillUnderLock(tx, {
-      callId: callRow.id,
-      businessId,
-      providerStatus: typeof call.call_status === "string" ? call.call_status : undefined,
-      startTimestampMs,
-      endTimestampMs,
-      durationMs,
-      disconnectionReason,
-      transcript: typeof call.transcript === "string" ? call.transcript : undefined,
-      analysis: typeof call.call_analysis === "string" ? call.call_analysis : undefined,
-      sourceEvent: `webhook:${eventType}`,
-    });
+    if (eventType === "call_started") {
+      const isTerminal = callRow.status === "completed" || callRow.status === "failed";
+      if (!isTerminal && callRow.status !== "in_progress") {
+        await tx
+          .update(callsTable)
+          .set({
+            status: "in_progress",
+            startedAt: callRow.startedAt ?? (startTimestampMs ? new Date(startTimestampMs) : new Date()),
+            connectedAt: callRow.connectedAt ?? (startTimestampMs ? new Date(startTimestampMs) : new Date()),
+          })
+          .where(eq(callsTable.id, callRow.id));
+        callRow.status = "in_progress";
+      }
+      reconcileResult = { billed: false, status: callRow.status, callId: callRow.id, isTerminal: false };
+    } else {
+      const res = await reconcileCallAndBillUnderLock(tx, {
+        callId: callRow.id,
+        businessId: resolvedBusinessId,
+        providerStatus: typeof call.call_status === "string" ? call.call_status : undefined,
+        startTimestampMs,
+        endTimestampMs,
+        durationMs,
+        disconnectionReason,
+        transcript: typeof call.transcript === "string" ? call.transcript : undefined,
+        analysis: typeof call.call_analysis === "string" ? call.call_analysis : undefined,
+        sourceEvent: `webhook:${eventType}`,
+      });
 
-    const isTerminal = res.status === "completed" || res.status === "failed";
-    reconcileResult = { billed: res.billed, status: res.status, callId: callRow.id, isTerminal };
+      if (typeof call.recording_url === "string" && !callRow.recordingUrl) {
+        await tx
+          .update(callsTable)
+          .set({ recordingUrl: call.recording_url })
+          .where(eq(callsTable.id, callRow.id));
+      }
+
+      const isTerminal = res.status === "completed" || res.status === "failed";
+      reconcileResult = { billed: res.billed, status: res.status, callId: callRow.id, isTerminal };
+    }
 
     // Transfer lifecycle events
     const rawDest = (
@@ -679,7 +949,6 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
           ? call.transfer_to_number
           : ""
     ).trim();
-    // Validate phone characters (digits, +, spaces, hyphens, parentheses), plausible length 7-25 chars
     const transferDestination =
       rawDest && /^\+?[0-9()\s.-]{7,25}$/.test(rawDest) ? rawDest.slice(0, 32) : undefined;
     reconcileResult.transferDestination = transferDestination;
@@ -688,7 +957,6 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
     const currentTransferState = typeof existingMetadata.transfer_state === "string" ? existingMetadata.transfer_state : null;
 
     if (eventType === "transfer_started") {
-      // Monotonic guard: do not overwrite a bridged, cancelled, or ended state
       if (!currentTransferState || currentTransferState === "transfer_started") {
         const nextMetadata = {
           ...existingMetadata,
@@ -699,18 +967,17 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
         await tx
           .update(callsTable)
           .set({ metadata: nextMetadata })
-          .where(and(eq(callsTable.id, callRow.id), eq(callsTable.businessId, businessId)));
+          .where(and(eq(callsTable.id, callRow.id), eq(callsTable.businessId, resolvedBusinessId)));
 
         await tx.insert(activitiesTable).values({
           id: `activity_${crypto.randomUUID().slice(0, 12)}`,
-          businessId,
+          businessId: resolvedBusinessId,
           type: "call",
           title: "Warm transfer initiated",
           detail: `Call ${callId}: AI initiated transfer to human operator${transferDestination ? ` (${transferDestination})` : ""}. Waiting for answer.`,
         });
       }
     } else if (eventType === "transfer_bridged") {
-      // Human operator answered; bridge established
       if (currentTransferState !== "transfer_ended") {
         const nextMetadata = {
           ...existingMetadata,
@@ -724,18 +991,17 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
             metadata: nextMetadata,
             transferred: true,
           })
-          .where(and(eq(callsTable.id, callRow.id), eq(callsTable.businessId, businessId)));
+          .where(and(eq(callsTable.id, callRow.id), eq(callsTable.businessId, resolvedBusinessId)));
 
         await tx.insert(activitiesTable).values({
           id: `activity_${crypto.randomUUID().slice(0, 12)}`,
-          businessId,
+          businessId: resolvedBusinessId,
           type: "call",
           title: "Warm transfer connected",
           detail: `Call ${callId}: Human operator answered and bridged with caller${transferDestination ? ` (${transferDestination})` : ""}.`,
         });
       }
     } else if (eventType === "transfer_cancelled") {
-      // Monotonic guard: a late transfer_cancelled event must not overwrite transfer_bridged or transfer_ended
       if (currentTransferState !== "transfer_bridged" && currentTransferState !== "transfer_ended") {
         const nextMetadata = {
           ...existingMetadata,
@@ -746,11 +1012,11 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
         await tx
           .update(callsTable)
           .set({ metadata: nextMetadata })
-          .where(and(eq(callsTable.id, callRow.id), eq(callsTable.businessId, businessId)));
+          .where(and(eq(callsTable.id, callRow.id), eq(callsTable.businessId, resolvedBusinessId)));
 
         await tx.insert(activitiesTable).values({
           id: `activity_${crypto.randomUUID().slice(0, 12)}`,
-          businessId,
+          businessId: resolvedBusinessId,
           type: "message",
           title: "Transfer unsuccessful",
           detail: `Call ${callId}: Warm transfer did not connect (${disconnectionReason ?? "unanswered or cancelled"}).`,
@@ -761,7 +1027,7 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
             nextAction: "Call back — transfer to human did not connect",
             updatedAt: new Date(),
           })
-          .where(and(eq(leadsTable.id, callRow.leadId), eq(leadsTable.businessId, businessId)));
+          .where(and(eq(leadsTable.id, callRow.leadId), eq(leadsTable.businessId, resolvedBusinessId)));
       }
     } else if (eventType === "transfer_ended") {
       const nextMetadata = {
@@ -772,18 +1038,17 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
       await tx
         .update(callsTable)
         .set({ metadata: nextMetadata })
-        .where(and(eq(callsTable.id, callRow.id), eq(callsTable.businessId, businessId)));
+        .where(and(eq(callsTable.id, callRow.id), eq(callsTable.businessId, resolvedBusinessId)));
 
       await tx.insert(activitiesTable).values({
         id: `activity_${crypto.randomUUID().slice(0, 12)}`,
-        businessId,
+        businessId: resolvedBusinessId,
         type: "call",
         title: "Transferred call ended",
         detail: `Call ${callId}: Human operator conversation concluded.`,
       });
     }
 
-    // Call-ended transfer failure tracking (fallback for calls ending without prior transfer_cancelled)
     const transferAttempted = call.transfer_attempted === true || typeof call.transfer_to_number === "string" || eventType === "transfer_started";
     const transferSucceeded = call.transferred === true || call.transfer_successful === true || currentTransferState === "transfer_bridged";
     const failedTransferReasons = ["dial_failed", "dial_no_answer", "dial_busy", "voicemail_reached", "transfer_failed"];
@@ -792,7 +1057,7 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
     if (transferFailed && currentTransferState !== "transfer_cancelled") {
       await tx.insert(activitiesTable).values({
         id: `activity_${crypto.randomUUID().slice(0, 12)}`,
-        businessId,
+        businessId: resolvedBusinessId,
         type: "message",
         title: "Transfer failed — message captured",
         detail: `Call ${callId}: human transfer did not connect (${disconnectionReason ?? "unknown reason"}). Caller's message/callback request needs manual follow-up.`,
@@ -803,17 +1068,17 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
           nextAction: "Call back — transfer to human did not connect",
           updatedAt: new Date(),
         })
-        .where(and(eq(leadsTable.id, callRow.leadId), eq(leadsTable.businessId, businessId)));
+        .where(and(eq(leadsTable.id, callRow.leadId), eq(leadsTable.businessId, resolvedBusinessId)));
     }
   });
 
   // Notify real-time subscribers via tenant event bus & monitor manager
-  if (reconcileResult.callId) {
+  if (reconcileResult.callId && resolvedBusinessId) {
     const isTransferEvent = eventType.startsWith("transfer_");
     const transferState = isTransferEvent ? eventType : undefined;
     const transferDest = reconcileResult.transferDestination;
 
-    tenantEventBus.broadcast(businessId, "call_update", {
+    tenantEventBus.broadcast(resolvedBusinessId, "call_update", {
       id: reconcileResult.callId,
       status: reconcileResult.status,
       ...(isTransferEvent ? { transfer_state: transferState, transfer_destination: transferDest } : {}),
@@ -822,7 +1087,7 @@ router.post("/webhooks/retell", async (req, res): Promise<void> => {
     if (isTransferEvent) {
       callMonitorManager.notifyTransferEvent({
         callId: reconcileResult.callId,
-        businessId,
+        businessId: resolvedBusinessId,
         transferStatus: eventType as any,
         destination: transferDest,
         reason: typeof call.disconnection_reason === "string" ? call.disconnection_reason : undefined,
@@ -979,9 +1244,9 @@ router.post("/webhooks/calcom", async (req, res): Promise<void> => {
       const matchCondition =
         triggerEvent === "BOOKING_RESCHEDULED" && rescheduleUid
           ? or(
-              eq(appointmentsTable.externalId, rescheduleUid),
-              eq(appointmentsTable.externalId, newUid),
-            )
+            eq(appointmentsTable.externalId, rescheduleUid),
+            eq(appointmentsTable.externalId, newUid),
+          )
           : eq(appointmentsTable.externalId, targetExternalId);
 
       const [appointment] = await tx
