@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { CallCustomAnalysis } from './callCustomAnalysis';
+import type { CallDirection } from './callDirection';
 import type { CallStatus } from './callStatus';
 import type { CallTranscriptJsonItem } from './callTranscriptJsonItem';
 
@@ -16,6 +17,7 @@ export interface Call {
   phone: string;
   provider: string;
   status: CallStatus;
+  direction?: CallDirection;
   /** @nullable */
   started_at: string | null;
   /** @nullable */

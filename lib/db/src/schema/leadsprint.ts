@@ -396,6 +396,29 @@ export const phoneNumbersTable = pgTable("phone_numbers", {
   businessPhoneIdx: index("phone_numbers_business_idx").on(table.businessId),
 }));
 
+/**
+ * Retell Call Synchronization and Historical Backfill jobs.
+ */
+export const callSyncsTable = pgTable("call_syncs", {
+  id: text("id").primaryKey(),
+  businessId: text("business_id").notNull().references(() => businessesTable.id, { onDelete: "cascade" }),
+  provider: text("provider").notNull().default("Retell"),
+  status: text("status").notNull().default("running"), // running | completed | failed | interrupted
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  totalFetched: integer("total_fetched").notNull().default(0),
+  importedCount: integer("imported_count").notNull().default(0),
+  updatedCount: integer("updated_count").notNull().default(0),
+  skippedCount: integer("skipped_count").notNull().default(0),
+  errorDetails: text("error_details"),
+  metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+}, (table) => ({
+  businessCreatedIdx: index("call_syncs_business_created_idx").on(table.businessId, table.createdAt),
+  businessStatusIdx: index("call_syncs_business_status_idx").on(table.businessId, table.status),
+}));
+
 export const insertBusinessSchema = createInsertSchema(businessesTable);
 export const insertUserSchema = createInsertSchema(usersTable);
 export const insertContactSchema = createInsertSchema(contactsTable);
@@ -415,6 +438,7 @@ export const insertProviderCredentialSchema = createInsertSchema(providerCredent
 export const insertAgentSchema = createInsertSchema(agentsTable);
 export const insertAgentVersionSchema = createInsertSchema(agentVersionsTable);
 export const insertPhoneNumberSchema = createInsertSchema(phoneNumbersTable);
+export const insertCallSyncSchema = createInsertSchema(callSyncsTable);
 
 export type Business = z.infer<typeof insertBusinessSchema>;
 export type User = z.infer<typeof insertUserSchema>;
@@ -430,3 +454,4 @@ export type ProviderCredential = z.infer<typeof insertProviderCredentialSchema>;
 export type Agent = z.infer<typeof insertAgentSchema>;
 export type AgentVersion = z.infer<typeof insertAgentVersionSchema>;
 export type PhoneNumber = z.infer<typeof insertPhoneNumberSchema>;
+export type CallSync = z.infer<typeof insertCallSyncSchema>;

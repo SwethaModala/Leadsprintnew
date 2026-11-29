@@ -24,31 +24,57 @@ async function retellFetch<T>(
     method?: string;
     body?: unknown;
     apiKey?: string;
+    maxRetries?: number;
   } = {},
 ): Promise<T> {
   const { apiKey, apiUrl } = getRetellCredentials(options.apiKey);
   const url = `${apiUrl.replace(/\/$/, "")}${endpoint.startsWith("/") ? "" : "/"}${endpoint}`;
-  const response = await fetch(url, {
-    method: options.method ?? "GET",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-  });
+  const maxRetries = options.maxRetries ?? 2;
+  let attempt = 0;
 
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => "");
-    throw new ProviderRequestError(`Retell API error (${response.status}): ${errorText}`);
-  }
+  while (true) {
+    attempt++;
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: options.method ?? "GET",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+      });
+    } catch (networkErr: unknown) {
+      if (attempt <= maxRetries) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 200));
+        continue;
+      }
+      throw new ProviderRequestError(
+        `Failed to connect to Retell API: ${networkErr instanceof Error ? networkErr.message : String(networkErr)}`,
+      );
+    }
 
-  // Handle 204 or empty response
-  const text = await response.text();
-  if (!text) return {} as T;
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return {} as T;
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => "");
+      if ((response.status === 429 || response.status >= 500) && attempt <= maxRetries) {
+        const retryAfterHeader = response.headers.get("retry-after");
+        const delayMs = retryAfterHeader
+          ? Math.min(5000, Math.max(200, Number(retryAfterHeader) * 1000 || attempt * 300))
+          : attempt * 300;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      throw new ProviderRequestError(`Retell API error (${response.status}): ${errorText}`);
+    }
+
+    // Handle 204 or empty response
+    const text = await response.text();
+    if (!text) return {} as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      return {} as T;
+    }
   }
 }
 
@@ -94,6 +120,55 @@ export interface CreateRetellAgentInput {
   language?: string;
   temperature?: number;
   apiKey?: string;
+}
+
+export interface RetellCallResponseItem {
+  call_id: string;
+  call_type?: string;
+  call_status?: string;
+  agent_id?: string;
+  to_number?: string;
+  from_number?: string;
+  customer_number?: string;
+  direction?: string;
+  start_timestamp?: number;
+  end_timestamp?: number;
+  duration_ms?: number;
+  disconnection_reason?: string;
+  transcript?: string;
+  transcript_object?: Array<{
+    role: string;
+    content: string;
+    words?: Array<{ word: string; start: number; end: number }>;
+  }>;
+  transcript_with_tool_calls?: Array<Record<string, unknown>>;
+  recording_url?: string;
+  call_analysis?: {
+    call_summary?: string;
+    user_sentiment?: string;
+    call_successful?: boolean;
+    call_outcome?: string;
+    custom_analysis_data?: Record<string, unknown>;
+  } | string;
+  metadata?: Record<string, unknown>;
+  cost_cents?: number;
+  telephony_cost?: number;
+  latency_cost?: number;
+}
+
+export interface ListRetellCallsInput {
+  limit?: number;
+  sort_order?: "ascending" | "descending";
+  pagination_key?: string;
+  agent_id?: string[];
+  before_start_timestamp?: number;
+  after_start_timestamp?: number;
+  apiKey?: string;
+}
+
+export interface ListRetellCallsResult {
+  calls: RetellCallResponseItem[];
+  pagination_key?: string;
 }
 
 export interface UpdateRetellAgentInput {
@@ -357,6 +432,77 @@ export async function createRetellWebCall(
     if (err instanceof ProviderNotConfiguredError) throw err;
     throw new ProviderRequestError(
       `Retell web-call creation failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/**
+ * List historical calls from Retell AI v2 API.
+ * Supports pagination, time filters, and agent filter.
+ */
+export async function listRetellCalls(
+  input: ListRetellCallsInput = {},
+): Promise<ListRetellCallsResult> {
+  try {
+    const queryParams = new URLSearchParams();
+    if (input.limit) queryParams.set("limit", String(input.limit));
+    if (input.sort_order) queryParams.set("sort_order", input.sort_order);
+    if (input.pagination_key) queryParams.set("pagination_key", input.pagination_key);
+
+    if (input.agent_id || input.before_start_timestamp || input.after_start_timestamp) {
+      const filter: Record<string, unknown> = {};
+      if (input.agent_id && input.agent_id.length > 0) filter.agent_id = input.agent_id;
+      if (input.before_start_timestamp) filter.before_start_timestamp = input.before_start_timestamp;
+      if (input.after_start_timestamp) filter.after_start_timestamp = input.after_start_timestamp;
+      queryParams.set("filter_criteria", JSON.stringify(filter));
+    }
+
+    const queryStr = queryParams.toString();
+    const endpoint = `/v2/list-calls${queryStr ? `?${queryStr}` : ""}`;
+
+    const res = await retellFetch<
+      | RetellCallResponseItem[]
+      | { calls?: RetellCallResponseItem[]; data?: RetellCallResponseItem[]; pagination_key?: string }
+    >(endpoint, {
+      method: "GET",
+      apiKey: input.apiKey,
+    });
+
+    if (Array.isArray(res)) {
+      return { calls: res };
+    }
+    const calls = res.calls ?? res.data ?? [];
+    return {
+      calls,
+      pagination_key: res.pagination_key,
+    };
+  } catch (err) {
+    if (err instanceof ProviderNotConfiguredError) throw err;
+    throw new ProviderRequestError(
+      `Retell call list failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/**
+ * Retrieve a single call detail from Retell.
+ */
+export async function getRetellCall(
+  callId: string,
+  apiKey?: string,
+): Promise<RetellCallResponseItem | null> {
+  try {
+    return await retellFetch<RetellCallResponseItem>(`/v2/get-call/${encodeURIComponent(callId)}`, {
+      method: "GET",
+      apiKey,
+    });
+  } catch (err) {
+    if (err instanceof ProviderNotConfiguredError) throw err;
+    if (err instanceof ProviderRequestError && err.message.includes("404")) {
+      return null;
+    }
+    throw new ProviderRequestError(
+      `Retell call get failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 }

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { Router, type IRouter } from "express";
-import { and, desc, eq, gte, ilike, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
 import { db as defaultDb } from "@workspace/db";
 import {
   activitiesTable,
@@ -61,7 +61,11 @@ import {
   UpdateLeadResponse,
   BookAppointmentBody,
   BookAppointmentResponse,
+  SyncRetellCallsBody,
+  SyncRetellCallsResponse,
+  GetCallSyncStatusResponse,
 } from "@workspace/api-zod";
+import { syncRetellCallsForBusiness, getLatestCallSyncStatus } from "../lib/callSyncService";
 import {
   hasRetellConfigForMarket,
   hasTwilioRoute,
@@ -69,6 +73,7 @@ import {
   startRetellCall,
   stopRetellCall,
   getRetellCall,
+  ProviderNotConfiguredError,
   type CalcomCredentialOverride,
   type RetellCredentialOverride,
 } from "../lib/providers";
@@ -395,6 +400,7 @@ async function getCallDto(row: typeof callsTable.$inferSelect) {
     phone: contact?.phone ?? "",
     provider: row.provider,
     status: row.status as "queued" | "in_progress" | "completed" | "failed" | "uncertain" | "policy_blocked",
+    direction: (row.direction as "inbound" | "outbound") || "outbound",
     started_at: iso(row.startedAt),
     ended_at: iso(row.endedAt),
     duration_seconds: row.durationSeconds,
@@ -632,9 +638,130 @@ router.get("/calls/active", requireRole(...READ_ROLES), async (req, res): Promis
 router.get("/calls", requireRole(...READ_ROLES), async (req, res): Promise<void> => {
   const BUSINESS_ID = scopedBusinessId(req);
   const query = GetCallsQueryParams.safeParse(req.query);
-  if (!query.success) { res.status(400).json({ error: query.error.message }); return; }
-  const rows = await db.select().from(callsTable).where(and(eq(callsTable.businessId, BUSINESS_ID), query.data.status ? eq(callsTable.status, query.data.status) : undefined)).orderBy(desc(callsTable.createdAt));
+  if (!query.success) {
+    res.status(400).json({ error: query.error.message });
+    return;
+  }
+
+  const { status, direction, agent_id, search, from_date, to_date, page, limit } = query.data;
+
+  const conditions = [eq(callsTable.businessId, BUSINESS_ID)];
+
+  if (status) {
+    conditions.push(eq(callsTable.status, status));
+  }
+  if (direction) {
+    conditions.push(eq(callsTable.direction, direction));
+  }
+  if (agent_id) {
+    conditions.push(eq(callsTable.agentId, agent_id));
+  }
+  if (from_date) {
+    const fromTime = new Date(from_date);
+    if (!Number.isNaN(fromTime.getTime())) {
+      conditions.push(gte(callsTable.startedAt, fromTime));
+    }
+  }
+  if (to_date) {
+    const toTime = new Date(to_date);
+    if (!Number.isNaN(toTime.getTime())) {
+      conditions.push(lte(callsTable.startedAt, toTime));
+    }
+  }
+
+  if (search && search.trim()) {
+    const term = search.trim();
+    const matchingContacts = await db
+      .select({ id: contactsTable.id })
+      .from(contactsTable)
+      .where(
+        and(
+          eq(contactsTable.businessId, BUSINESS_ID),
+          or(
+            ilike(contactsTable.name, `%${term}%`),
+            ilike(contactsTable.phone, `%${term}%`),
+          ),
+        ),
+      );
+    const matchingContactIds = matchingContacts.map((c) => c.id);
+
+    const searchClauses = [
+      ilike(callsTable.callerNumber, `%${term}%`),
+      ilike(callsTable.destinationNumber, `%${term}%`),
+      ilike(callsTable.summary, `%${term}%`),
+      ilike(callsTable.outcome, `%${term}%`),
+    ];
+    if (matchingContactIds.length > 0) {
+      searchClauses.push(inArray(callsTable.contactId, matchingContactIds));
+    }
+    conditions.push(or(...searchClauses)!);
+  }
+
+  const [countResult] = await db
+    .select({ count: count() })
+    .from(callsTable)
+    .where(and(...conditions));
+  const totalCount = Number(countResult?.count ?? 0);
+
+  const pageNum = Math.max(1, Math.floor(Number(page) || 1));
+  const limitNum = Math.min(200, Math.max(1, Math.floor(Number(limit) || 50)));
+  const offset = (pageNum - 1) * limitNum;
+  const totalPages = Math.ceil(totalCount / limitNum) || 1;
+
+  const rows = await db
+    .select()
+    .from(callsTable)
+    .where(and(...conditions))
+    .orderBy(desc(callsTable.startedAt), desc(callsTable.createdAt))
+    .limit(limitNum)
+    .offset(offset);
+
+  res.setHeader("X-Total-Count", String(totalCount));
+  res.setHeader("X-Page", String(pageNum));
+  res.setHeader("X-Limit", String(limitNum));
+  res.setHeader("X-Total-Pages", String(totalPages));
+
   res.json(GetCallsResponse.parse(await Promise.all(rows.map(getCallDto))));
+});
+
+router.post("/calls/sync", requireRole("admin", "owner"), async (req, res): Promise<void> => {
+  const BUSINESS_ID = scopedBusinessId(req);
+  const body = SyncRetellCallsBody.safeParse(req.body ?? {});
+  if (!body.success) {
+    res.status(400).json({ error: body.error.message });
+    return;
+  }
+
+  try {
+    const result = await syncRetellCallsForBusiness(BUSINESS_ID, {
+      startDate: body.data.start_date,
+      endDate: body.data.end_date,
+      agentId: body.data.agent_id,
+      limit: body.data.limit,
+      maxCalls: body.data.max_calls,
+    });
+    res.json(SyncRetellCallsResponse.parse(result));
+  } catch (err: unknown) {
+    if ((err as any)?.statusCode === 409) {
+      res.status(409).json({ error: (err as Error).message });
+      return;
+    }
+    if ((err as any)?.statusCode === 400) {
+      res.status(400).json({ error: (err as Error).message });
+      return;
+    }
+    if (err instanceof ProviderNotConfiguredError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: (err as Error).message || "Failed to synchronise Retell calls" });
+  }
+});
+
+router.get("/calls/sync/status", requireRole(...READ_ROLES), async (req, res): Promise<void> => {
+  const BUSINESS_ID = scopedBusinessId(req);
+  const status = await getLatestCallSyncStatus(BUSINESS_ID);
+  res.json(GetCallSyncStatusResponse.parse(status));
 });
 
 router.get("/calls/:id", requireRole(...READ_ROLES), async (req, res): Promise<void> => {

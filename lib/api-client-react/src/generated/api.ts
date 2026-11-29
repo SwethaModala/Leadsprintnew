@@ -37,6 +37,8 @@ import type {
   BusinessSettings,
   BusinessSettingsUpdate,
   Call,
+  CallSyncResult,
+  CallSyncStatus,
   CreateAgentRequest,
   CreateAgentResult,
   CreateApiKeyRequest,
@@ -79,6 +81,7 @@ import type {
   StopCallResult,
   SuppressionInput,
   SwitchOrganizationRequest,
+  SyncRetellCallsInput,
   TeamInvitationResponse,
   TeamMemberResponse,
   TeamRosterResponse,
@@ -978,7 +981,7 @@ export const getGetCallsUrl = (params?: GetCallsParams,) => {
 }
 
 /**
- * @summary List recent calls
+ * @summary List recent calls with pagination and filtering
  */
 export const getCalls = async (params?: GetCallsParams, options?: Parameters<typeof customFetch>[1]): Promise<Call[]> => {
 
@@ -1025,7 +1028,7 @@ export type GetCallsQueryError = ErrorType<unknown>
 
 
 /**
- * @summary List recent calls
+ * @summary List recent calls with pagination and filtering
  */
 
 export function useGetCalls<TData = Awaited<ReturnType<typeof getCalls>>, TError = ErrorType<unknown>>(
@@ -1034,6 +1037,154 @@ export function useGetCalls<TData = Awaited<ReturnType<typeof getCalls>>, TError
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
   const queryOptions = getGetCallsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getSyncRetellCallsUrl = () => {
+
+
+
+
+  return `/api/calls/sync`
+}
+
+/**
+ * @summary Synchronise and backfill historical calls from Retell
+ */
+export const syncRetellCalls = async (syncRetellCallsInput?: SyncRetellCallsInput, options?: Parameters<typeof customFetch>[1]): Promise<CallSyncResult> => {
+
+  return customFetch<CallSyncResult>(getSyncRetellCallsUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(syncRetellCallsInput)
+  }
+);}
+
+
+
+
+
+export const getSyncRetellCallsMutationOptions = <TError = ErrorType<Error>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof syncRetellCalls>>, TError,{data?: BodyType<SyncRetellCallsInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof syncRetellCalls>>, TError,{data?: BodyType<SyncRetellCallsInput>}, TContext> => {
+
+const mutationKey = ['syncRetellCalls'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof syncRetellCalls>>, {data?: BodyType<SyncRetellCallsInput>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  syncRetellCalls(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SyncRetellCallsMutationResult = NonNullable<Awaited<ReturnType<typeof syncRetellCalls>>>
+    export type SyncRetellCallsMutationBody = BodyType<SyncRetellCallsInput> | undefined
+    export type SyncRetellCallsMutationError = ErrorType<Error>
+
+    /**
+ * @summary Synchronise and backfill historical calls from Retell
+ */
+export const useSyncRetellCalls = <TError = ErrorType<Error>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof syncRetellCalls>>, TError,{data?: BodyType<SyncRetellCallsInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof syncRetellCalls>>,
+        TError,
+        {data?: BodyType<SyncRetellCallsInput>},
+        TContext
+      > => {
+      return useMutation(getSyncRetellCallsMutationOptions(options));
+    }
+
+export const getGetCallSyncStatusUrl = () => {
+
+
+
+
+  return `/api/calls/sync/status`
+}
+
+/**
+ * @summary Get latest Retell call synchronization status
+ */
+export const getCallSyncStatus = async ( options?: Parameters<typeof customFetch>[1]): Promise<CallSyncStatus> => {
+
+  return customFetch<CallSyncStatus>(getGetCallSyncStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetCallSyncStatusQueryKey = () => {
+    return [
+    `/api/calls/sync/status`
+    ] as const;
+    }
+
+
+export const getGetCallSyncStatusQueryOptions = <TData = Awaited<ReturnType<typeof getCallSyncStatus>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getCallSyncStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetCallSyncStatusQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getCallSyncStatus>>> = ({ signal }) => getCallSyncStatus({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getCallSyncStatus>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetCallSyncStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getCallSyncStatus>>>
+export type GetCallSyncStatusQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Get latest Retell call synchronization status
+ */
+
+export function useGetCallSyncStatus<TData = Awaited<ReturnType<typeof getCallSyncStatus>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getCallSyncStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetCallSyncStatusQueryOptions(options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 

@@ -5,8 +5,16 @@
  * LeadSprint operator console API
  * OpenAPI spec version: 0.1.0
  */
+import type { GetCallsDirection } from './getCallsDirection';
 import type { GetCallsStatus } from './getCallsStatus';
 
 export type GetCallsParams = {
 status?: GetCallsStatus;
+direction?: GetCallsDirection;
+agent_id?: string;
+search?: string;
+from_date?: string;
+to_date?: string;
+page?: number;
+limit?: number;
 };

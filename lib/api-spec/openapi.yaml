@@ -227,22 +227,106 @@ paths:
     get:
       operationId: getCalls
       tags: [calls]
-      summary: List recent calls
+      summary: List recent calls with pagination and filtering
       parameters:
         - name: status
           in: query
           schema:
             type: string
             enum: [created, policy_blocked, queued, provider_requesting, provider_accepted, in_progress, completed, failed, uncertain]
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [inbound, outbound]
+        - name: agent_id
+          in: query
+          schema:
+            type: string
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: from_date
+          in: query
+          schema:
+            type: string
+        - name: to_date
+          in: query
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: number
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: number
+            default: 50
       responses:
         "200":
           description: Call list
+          headers:
+            X-Total-Count:
+              schema:
+                type: number
+              description: Total matching calls
+            X-Page:
+              schema:
+                type: number
+              description: Current page
+            X-Limit:
+              schema:
+                type: number
+              description: Page limit
+            X-Total-Pages:
+              schema:
+                type: number
+              description: Total pages
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/Call"
+  /calls/sync:
+    post:
+      operationId: syncRetellCalls
+      tags: [calls]
+      summary: Synchronise and backfill historical calls from Retell
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncRetellCallsInput"
+      responses:
+        "200":
+          description: Sync completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CallSyncResult"
+        "409":
+          description: Sync already in progress
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /calls/sync/status:
+    get:
+      operationId: getCallSyncStatus
+      tags: [calls]
+      summary: Get latest Retell call synchronization status
+      responses:
+        "200":
+          description: Latest sync status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CallSyncStatus"
   /calls/active:
     get:
       operationId: getActiveCalls
@@ -1517,6 +1601,7 @@ components:
         phone: { type: string }
         provider: { type: string }
         status: { type: string, enum: [queued, in_progress, completed, failed, uncertain, policy_blocked] }
+        direction: { type: string, enum: [inbound, outbound] }
         started_at: { type: ["string", "null"] }
         ended_at: { type: ["string", "null"] }
         duration_seconds: { type: ["number", "null"] }
@@ -1568,6 +1653,79 @@ components:
       properties:
         lead_id: { type: string }
       required: [lead_id]
+    SyncRetellCallsInput:
+      type: object
+      properties:
+        start_date:
+          type: string
+          description: Optional ISO start timestamp to filter calls
+        end_date:
+          type: string
+          description: Optional ISO end timestamp to filter calls
+        agent_id:
+          type: string
+          description: Optional Retell agent ID to filter calls
+        limit:
+          type: number
+          default: 50
+          description: Batch size per Retell API page
+        max_calls:
+          type: number
+          default: 500
+          description: Maximum total calls to sync in this job
+    CallSyncResult:
+      type: object
+      required: [sync_id, status, imported, updated, skipped, total_fetched]
+      properties:
+        sync_id:
+          type: string
+        status:
+          type: string
+          enum: [running, completed, failed, interrupted]
+        imported:
+          type: number
+        updated:
+          type: number
+        skipped:
+          type: number
+        total_fetched:
+          type: number
+        started_at:
+          type: string
+        completed_at:
+          type: string
+          nullable: true
+        error:
+          type: string
+          nullable: true
+    CallSyncStatus:
+      type: object
+      required: [status]
+      properties:
+        sync_id:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [idle, running, completed, failed, interrupted]
+        last_synced_at:
+          type: string
+          nullable: true
+        imported:
+          type: number
+          nullable: true
+        updated:
+          type: number
+          nullable: true
+        skipped:
+          type: number
+          nullable: true
+        total_fetched:
+          type: number
+          nullable: true
+        error:
+          type: string
+          nullable: true
     StopCallRequest:
       type: object
       properties:

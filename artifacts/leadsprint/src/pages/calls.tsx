@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowLeft,
+  ArrowRight,
   Bot,
   Clock,
   FileText,
@@ -15,9 +17,12 @@ import {
 import {
   getGetCallQueryKey,
   getGetCallsQueryKey,
+  getGetCallSyncStatusQueryKey,
   useGetCall,
   useGetCalls,
+  useGetCallSyncStatus,
   useRetryCall,
+  useSyncRetellCalls,
 } from "@workspace/api-client-react";
 import {
   Button, EmptyState, ErrorState, PageHeader, Select, Skeleton,
@@ -28,14 +33,41 @@ import { ActiveCallsWidget } from "@/components/ActiveCallsWidget";
 
 export default function CallsPage() {
   const [status, setStatus] = useState("all");
+  const [direction, setDirection] = useState("all");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<string | null>(null);
-  const calls = useGetCalls(status === "all" ? undefined : { status: status as any });
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+
+  const queryParams: Record<string, any> = { page, limit: 50 };
+  if (status !== "all") queryParams.status = status;
+  if (direction !== "all") queryParams.direction = direction;
+  if (search.trim()) queryParams.search = search.trim();
+
+  const calls = useGetCalls(queryParams);
+  const syncStatus = useGetCallSyncStatus();
+  const syncCalls = useSyncRetellCalls();
   const call = useGetCall(selected || "", {
     query: { enabled: !!selected, queryKey: getGetCallQueryKey(selected || "") },
   });
   const retryCall = useRetryCall();
   const queryClient = useQueryClient();
+
+  const handleSync = async () => {
+    setSyncFeedback(null);
+    try {
+      const result = await syncCalls.mutateAsync({ data: {} });
+      await queryClient.invalidateQueries({ queryKey: getGetCallsQueryKey() });
+      await queryClient.invalidateQueries({ queryKey: getGetCallSyncStatusQueryKey() });
+      setSyncFeedback(
+        `Sync complete: ${result.imported} imported, ${result.updated} updated, ${result.skipped} skipped.`,
+      );
+    } catch (err: unknown) {
+      setSyncFeedback(
+        `Sync failed: ${err instanceof Error ? err.message : "Failed to connect to Retell API"}`,
+      );
+    }
+  };
 
   if (calls.isLoading) {
     return <div className="space-y-3">
@@ -50,25 +82,55 @@ export default function CallsPage() {
     </div>;
   }
 
-  const filteredCalls = (calls.data || []).filter((item) =>
-    [item.lead_name, item.phone, item.outcome, item.summary]
-      .some((value) => value?.toLowerCase().includes(search.toLowerCase())),
-  );
+  const callsList = calls.data || [];
 
   return <div className="animate-rise-in space-y-6">
-    <PageHeader eyebrow="Console" title="Call History"
-      description="Actual call status, provider outcome, and follow-up details." />
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <PageHeader eyebrow="Console" title="Call History"
+        description="Actual call status, provider outcome, and follow-up details." />
+      <div className="flex flex-col items-start gap-1 sm:items-end">
+        <Button
+          onClick={handleSync}
+          disabled={syncCalls.isPending || syncStatus.data?.status === "running"}
+          variant="outline"
+          className="flex items-center gap-2"
+          data-testid="button-sync-calls"
+        >
+          <RefreshCw size={14} className={syncCalls.isPending || syncStatus.data?.status === "running" ? "animate-spin text-primary" : ""} />
+          {syncCalls.isPending || syncStatus.data?.status === "running" ? "Syncing Retell..." : "Sync Retell Calls"}
+        </Button>
+        {syncStatus.data?.last_synced_at && (
+          <span className="text-xs text-[hsl(var(--muted-foreground))]">
+            Last synced: {formatDate(syncStatus.data.last_synced_at)}
+          </span>
+        )}
+      </div>
+    </div>
+
+    {syncFeedback && (
+      <div
+        className={`rounded-md p-3 text-xs border ${
+          syncFeedback.startsWith("Sync complete")
+            ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+            : "bg-red-50 text-red-800 border-red-200"
+        }`}
+        data-testid="sync-feedback-banner"
+      >
+        {syncFeedback}
+      </div>
+    )}
+
     <ActiveCallsWidget onSelectCall={(id) => setSelected(id)} />
     <div className="flex flex-col gap-3 sm:flex-row">
       <label className="relative max-w-md flex-1">
         <span className="sr-only">Search calls</span>
         <Search size={16} className="absolute left-3 top-3 text-[hsl(var(--muted-foreground))]" />
-        <input value={search} onChange={(event) => setSearch(event.target.value)}
+        <input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }}
           placeholder="Search lead, phone, or outcome"
           className="w-full rounded-md border border-[hsl(var(--input))] bg-[hsl(var(--background))] py-2.5 pl-10 pr-3 text-sm"
           data-testid="input-search-calls" />
       </label>
-      <Select value={status} onChange={(event) => setStatus(event.target.value)}
+      <Select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}
         data-testid="select-call-status">
         <option value="all">All call states</option>
         <option value="completed">Completed</option>
@@ -78,67 +140,111 @@ export default function CallsPage() {
         <option value="uncertain">Uncertain</option>
         <option value="policy_blocked">Policy blocked</option>
       </Select>
+      <Select value={direction} onChange={(event) => { setDirection(event.target.value); setPage(1); }}
+        data-testid="select-call-direction">
+        <option value="all">All directions</option>
+        <option value="inbound">Inbound</option>
+        <option value="outbound">Outbound</option>
+      </Select>
     </div>
-    {!filteredCalls.length ? (
+    {!callsList.length ? (
       <EmptyState icon={PhoneCall} title="No calls found"
-        description="Calls from consented leads will appear here when they are recorded." />
+        description="Calls from consented leads or Retell synchronisation will appear here." />
     ) : (
-      <Table>
-        <TableHeader><TableRow>
-          <TableHead>Lead &amp; contact</TableHead>
-          <TableHead>Provider</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Duration &amp; Cost</TableHead>
-          <TableHead>Outcome &amp; Sentiment</TableHead>
-          <TableHead />
-        </TableRow></TableHeader>
-        <TableBody>{filteredCalls.map((item) => <TableRow key={item.id} data-testid={`row-call-${item.id}`}>
-          <TableCell>
-            <button onClick={() => setSelected(item.id)}
-              className="font-semibold text-[hsl(var(--foreground))] hover:text-[hsl(var(--primary))]"
-              data-testid={`button-open-call-${item.id}`}>{item.lead_name}</button>
-            <p className="text-xs text-[hsl(var(--muted-foreground))]">{item.phone} · {formatDate(item.started_at)}</p>
-          </TableCell>
-          <TableCell>{item.provider || "—"}</TableCell>
-          <TableCell><span className={`rounded-full border px-2 py-0.5 text-xs ${statusTone(item.status)}`}>
-            {item.status.replaceAll("_", " ")}
-          </span></TableCell>
-          <TableCell>
-            <span className="tabular-nums font-medium">{item.duration_seconds == null ? "—" : `${item.duration_seconds}s`}</span>
-            {item.cost_cents != null && (
-              <span className="block text-xs text-[hsl(var(--muted-foreground))]">
-                ${(item.cost_cents / 100).toFixed(2)}
+      <>
+        <Table>
+          <TableHeader><TableRow>
+            <TableHead>Lead &amp; contact</TableHead>
+            <TableHead>Direction</TableHead>
+            <TableHead>Provider</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Duration &amp; Cost</TableHead>
+            <TableHead>Outcome &amp; Sentiment</TableHead>
+            <TableHead />
+          </TableRow></TableHeader>
+          <TableBody>{callsList.map((item) => <TableRow key={item.id} data-testid={`row-call-${item.id}`}>
+            <TableCell>
+              <button onClick={() => setSelected(item.id)}
+                className="font-semibold text-[hsl(var(--foreground))] hover:text-[hsl(var(--primary))]"
+                data-testid={`button-open-call-${item.id}`}>{item.lead_name}</button>
+              <p className="text-xs text-[hsl(var(--muted-foreground))]">{item.phone} · {formatDate(item.started_at)}</p>
+            </TableCell>
+            <TableCell>
+              <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
+                item.direction === "inbound"
+                  ? "bg-blue-50 text-blue-700 border border-blue-200"
+                  : "bg-slate-50 text-slate-700 border border-slate-200"
+              }`}>
+                {item.direction ?? "outbound"}
               </span>
-            )}
-          </TableCell>
-          <TableCell>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-medium text-xs text-[hsl(var(--foreground))]">{item.outcome || item.summary || "Awaiting provider update"}</span>
-              {item.sentiment && (
-                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
-                  item.sentiment.toLowerCase() === "positive"
-                    ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
-                    : item.sentiment.toLowerCase() === "negative"
-                      ? "bg-rose-500/10 text-rose-600 border-rose-500/20"
-                      : "bg-sky-500/10 text-sky-600 border-sky-500/20"
-                }`} data-testid={`badge-sentiment-${item.id}`}>
-                  {item.sentiment}
+            </TableCell>
+            <TableCell>{item.provider || "—"}</TableCell>
+            <TableCell><span className={`rounded-full border px-2 py-0.5 text-xs ${statusTone(item.status)}`}>
+              {item.status.replaceAll("_", " ")}
+            </span></TableCell>
+            <TableCell>
+              <span className="tabular-nums font-medium">{item.duration_seconds == null ? "—" : `${item.duration_seconds}s`}</span>
+              {item.cost_cents != null && (
+                <span className="block text-xs text-[hsl(var(--muted-foreground))]">
+                  ${(item.cost_cents / 100).toFixed(2)}
                 </span>
               )}
-            </div>
-            {item.disconnection_reason && item.status === "failed" && (
-              <span className="block text-[11px] text-[hsl(var(--destructive))]">
-                {item.disconnection_reason.replaceAll("_", " ")}
-              </span>
-            )}
-          </TableCell>
-          <TableCell><button onClick={() => setSelected(item.id)}
-            className="inline-flex items-center gap-1 text-sm text-[hsl(var(--primary))]"
-            data-testid={`button-view-call-${item.id}`}>
-            <FileText size={14} /> Details
-          </button></TableCell>
-        </TableRow>)}</TableBody>
-      </Table>
+            </TableCell>
+            <TableCell>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-xs text-[hsl(var(--foreground))]">{item.outcome || item.summary || "Awaiting provider update"}</span>
+                {item.sentiment && (
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                    item.sentiment.toLowerCase() === "positive"
+                      ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
+                      : item.sentiment.toLowerCase() === "negative"
+                        ? "bg-rose-500/10 text-rose-600 border-rose-500/20"
+                        : "bg-sky-500/10 text-sky-600 border-sky-500/20"
+                  }`} data-testid={`badge-sentiment-${item.id}`}>
+                    {item.sentiment}
+                  </span>
+                )}
+              </div>
+              {item.disconnection_reason && item.status === "failed" && (
+                <span className="block text-[11px] text-[hsl(var(--destructive))]">
+                  {item.disconnection_reason.replaceAll("_", " ")}
+                </span>
+              )}
+            </TableCell>
+            <TableCell><button onClick={() => setSelected(item.id)}
+              className="inline-flex items-center gap-1 text-sm text-[hsl(var(--primary))]"
+              data-testid={`button-view-call-${item.id}`}>
+              <FileText size={14} /> Details
+            </button></TableCell>
+          </TableRow>)}</TableBody>
+        </Table>
+
+        <div className="flex items-center justify-between pt-2">
+          <span className="text-xs text-[hsl(var(--muted-foreground))]">
+            Showing page {page} ({callsList.length} calls)
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              data-testid="button-prev-page"
+            >
+              <ArrowLeft size={14} className="mr-1" /> Previous
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={callsList.length < 50}
+              onClick={() => setPage((p) => p + 1)}
+              data-testid="button-next-page"
+            >
+              Next <ArrowRight size={14} className="ml-1" />
+            </Button>
+          </div>
+        </div>
+      </>
     )}
     {selected && <div role="presentation"
       className="fixed inset-0 z-50 flex justify-end bg-[hsl(var(--foreground))/0.25]"

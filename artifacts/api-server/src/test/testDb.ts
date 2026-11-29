@@ -305,6 +305,25 @@ ALTER TABLE calls ADD COLUMN recording_url text;
 ALTER TABLE calls ADD COLUMN disconnection_reason text;
 ALTER TABLE calls ADD COLUMN connected_at timestamptz;
 ALTER TABLE calls ADD COLUMN metadata jsonb DEFAULT '{}'::jsonb;
+CREATE TABLE call_syncs (
+  id text PRIMARY KEY,
+  business_id text NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  provider text NOT NULL DEFAULT 'Retell',
+  status text NOT NULL DEFAULT 'running',
+  started_at timestamptz NOT NULL DEFAULT now(),
+  completed_at timestamptz,
+  total_fetched integer NOT NULL DEFAULT 0,
+  imported_count integer NOT NULL DEFAULT 0,
+  updated_count integer NOT NULL DEFAULT 0,
+  skipped_count integer NOT NULL DEFAULT 0,
+  error_details text,
+  metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX call_syncs_business_created_idx ON call_syncs (business_id, created_at);
+CREATE INDEX call_syncs_business_status_idx ON call_syncs (business_id, status);
+
 `;
 
 export async function createTestDb(): Promise<TestDb> {

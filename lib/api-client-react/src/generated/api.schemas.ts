@@ -373,6 +373,14 @@ export const CallStatus = {
   policy_blocked: 'policy_blocked',
 } as const;
 
+export type CallDirection = typeof CallDirection[keyof typeof CallDirection];
+
+
+export const CallDirection = {
+  inbound: 'inbound',
+  outbound: 'outbound',
+} as const;
+
 export type CallTranscriptJsonItem = { [key: string]: unknown };
 
 /**
@@ -387,6 +395,7 @@ export interface Call {
   phone: string;
   provider: string;
   status: CallStatus;
+  direction?: CallDirection;
   /** @nullable */
   started_at: string | null;
   /** @nullable */
@@ -468,6 +477,63 @@ export interface ActiveCallDto {
 
 export interface StartCallInput {
   lead_id: string;
+}
+
+export interface SyncRetellCallsInput {
+  /** Optional ISO start timestamp to filter calls */
+  start_date?: string;
+  /** Optional ISO end timestamp to filter calls */
+  end_date?: string;
+  /** Optional Retell agent ID to filter calls */
+  agent_id?: string;
+  /** Batch size per Retell API page */
+  limit?: number;
+  /** Maximum total calls to sync in this job */
+  max_calls?: number;
+}
+
+export type CallSyncResultStatus = typeof CallSyncResultStatus[keyof typeof CallSyncResultStatus];
+
+
+export const CallSyncResultStatus = {
+  running: 'running',
+  completed: 'completed',
+  failed: 'failed',
+  interrupted: 'interrupted',
+} as const;
+
+export interface CallSyncResult {
+  sync_id: string;
+  status: CallSyncResultStatus;
+  imported: number;
+  updated: number;
+  skipped: number;
+  total_fetched: number;
+  started_at?: string;
+  completed_at?: string | null;
+  error?: string | null;
+}
+
+export type CallSyncStatusStatus = typeof CallSyncStatusStatus[keyof typeof CallSyncStatusStatus];
+
+
+export const CallSyncStatusStatus = {
+  idle: 'idle',
+  running: 'running',
+  completed: 'completed',
+  failed: 'failed',
+  interrupted: 'interrupted',
+} as const;
+
+export interface CallSyncStatus {
+  sync_id?: string | null;
+  status: CallSyncStatusStatus;
+  last_synced_at?: string | null;
+  imported?: number | null;
+  updated?: number | null;
+  skipped?: number | null;
+  total_fetched?: number | null;
+  error?: string | null;
 }
 
 export interface StopCallRequest {
@@ -1144,6 +1210,13 @@ export const GetLeadsScore = {
 
 export type GetCallsParams = {
 status?: GetCallsStatus;
+direction?: GetCallsDirection;
+agent_id?: string;
+search?: string;
+from_date?: string;
+to_date?: string;
+page?: number;
+limit?: number;
 };
 
 export type GetCallsStatus = typeof GetCallsStatus[keyof typeof GetCallsStatus];
@@ -1159,6 +1232,14 @@ export const GetCallsStatus = {
   completed: 'completed',
   failed: 'failed',
   uncertain: 'uncertain',
+} as const;
+
+export type GetCallsDirection = typeof GetCallsDirection[keyof typeof GetCallsDirection];
+
+
+export const GetCallsDirection = {
+  inbound: 'inbound',
+  outbound: 'outbound',
 } as const;
 
 export type GetAuditLogsParams = {

@@ -642,6 +642,8 @@ export function extractCallAnalysisData(call: Record<string, unknown>): {
   let cost_cents: number | null = null;
   if (typeof call.cost_cents === "number" && Number.isFinite(call.cost_cents)) {
     cost_cents = call.cost_cents;
+  } else if (typeof analysisObj.cost_cents === "number" && Number.isFinite(analysisObj.cost_cents)) {
+    cost_cents = analysisObj.cost_cents;
   } else if (typeof call.call_cost === "number" && Number.isFinite(call.call_cost)) {
     cost_cents = Math.round(call.call_cost * 100);
   } else if (call.call_cost && typeof call.call_cost === "object") {

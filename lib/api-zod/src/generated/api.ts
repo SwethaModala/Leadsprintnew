@@ -425,10 +425,20 @@ export const SuppressLeadResponse = zod.object({
 
 
 /**
- * @summary List recent calls
+ * @summary List recent calls with pagination and filtering
  */
+export const getCallsQueryPageDefault = 1;
+export const getCallsQueryLimitDefault = 50;
+
 export const GetCallsQueryParams = zod.object({
-  "status": zod.enum(['created', 'policy_blocked', 'queued', 'provider_requesting', 'provider_accepted', 'in_progress', 'completed', 'failed', 'uncertain']).optional()
+  "status": zod.enum(['created', 'policy_blocked', 'queued', 'provider_requesting', 'provider_accepted', 'in_progress', 'completed', 'failed', 'uncertain']).optional(),
+  "direction": zod.enum(['inbound', 'outbound']).optional(),
+  "agent_id": zod.coerce.string().optional(),
+  "search": zod.coerce.string().optional(),
+  "from_date": zod.coerce.string().optional(),
+  "to_date": zod.coerce.string().optional(),
+  "page": zod.coerce.number().default(getCallsQueryPageDefault),
+  "limit": zod.coerce.number().default(getCallsQueryLimitDefault)
 })
 
 export const GetCallsResponseItem = zod.object({
@@ -438,6 +448,7 @@ export const GetCallsResponseItem = zod.object({
   "phone": zod.string(),
   "provider": zod.string(),
   "status": zod.enum(['queued', 'in_progress', 'completed', 'failed', 'uncertain', 'policy_blocked']),
+  "direction": zod.enum(['inbound', 'outbound']).optional(),
   "started_at": zod.string().nullable(),
   "ended_at": zod.string().nullable(),
   "duration_seconds": zod.number().nullable(),
@@ -457,6 +468,48 @@ export const GetCallsResponseItem = zod.object({
   "custom_analysis": zod.record(zod.string(), zod.unknown()).nullish()
 })
 export const GetCallsResponse = zod.array(GetCallsResponseItem)
+
+
+/**
+ * @summary Synchronise and backfill historical calls from Retell
+ */
+export const syncRetellCallsBodyLimitDefault = 50;
+export const syncRetellCallsBodyMaxCallsDefault = 500;
+
+export const SyncRetellCallsBody = zod.object({
+  "start_date": zod.string().optional().describe('Optional ISO start timestamp to filter calls'),
+  "end_date": zod.string().optional().describe('Optional ISO end timestamp to filter calls'),
+  "agent_id": zod.string().optional().describe('Optional Retell agent ID to filter calls'),
+  "limit": zod.number().default(syncRetellCallsBodyLimitDefault).describe('Batch size per Retell API page'),
+  "max_calls": zod.number().default(syncRetellCallsBodyMaxCallsDefault).describe('Maximum total calls to sync in this job')
+})
+
+export const SyncRetellCallsResponse = zod.object({
+  "sync_id": zod.string(),
+  "status": zod.enum(['running', 'completed', 'failed', 'interrupted']),
+  "imported": zod.number(),
+  "updated": zod.number(),
+  "skipped": zod.number(),
+  "total_fetched": zod.number(),
+  "started_at": zod.string().optional(),
+  "completed_at": zod.string().nullish(),
+  "error": zod.string().nullish()
+})
+
+
+/**
+ * @summary Get latest Retell call synchronization status
+ */
+export const GetCallSyncStatusResponse = zod.object({
+  "sync_id": zod.string().nullish(),
+  "status": zod.enum(['idle', 'running', 'completed', 'failed', 'interrupted']),
+  "last_synced_at": zod.string().nullish(),
+  "imported": zod.number().nullish(),
+  "updated": zod.number().nullish(),
+  "skipped": zod.number().nullish(),
+  "total_fetched": zod.number().nullish(),
+  "error": zod.string().nullish()
+})
 
 
 /**
@@ -507,6 +560,7 @@ export const StartCallResponse = zod.object({
   "phone": zod.string(),
   "provider": zod.string(),
   "status": zod.enum(['queued', 'in_progress', 'completed', 'failed', 'uncertain', 'policy_blocked']),
+  "direction": zod.enum(['inbound', 'outbound']).optional(),
   "started_at": zod.string().nullable(),
   "ended_at": zod.string().nullable(),
   "duration_seconds": zod.number().nullable(),
@@ -541,6 +595,7 @@ export const GetCallResponse = zod.object({
   "phone": zod.string(),
   "provider": zod.string(),
   "status": zod.enum(['queued', 'in_progress', 'completed', 'failed', 'uncertain', 'policy_blocked']),
+  "direction": zod.enum(['inbound', 'outbound']).optional(),
   "started_at": zod.string().nullable(),
   "ended_at": zod.string().nullable(),
   "duration_seconds": zod.number().nullable(),
@@ -622,6 +677,7 @@ export const CancelQueuedCallResponse = zod.object({
   "phone": zod.string(),
   "provider": zod.string(),
   "status": zod.enum(['queued', 'in_progress', 'completed', 'failed', 'uncertain', 'policy_blocked']),
+  "direction": zod.enum(['inbound', 'outbound']).optional(),
   "started_at": zod.string().nullable(),
   "ended_at": zod.string().nullable(),
   "duration_seconds": zod.number().nullable(),
@@ -668,6 +724,7 @@ export const RetryCallResponse = zod.object({
   "phone": zod.string(),
   "provider": zod.string(),
   "status": zod.enum(['queued', 'in_progress', 'completed', 'failed', 'uncertain', 'policy_blocked']),
+  "direction": zod.enum(['inbound', 'outbound']).optional(),
   "started_at": zod.string().nullable(),
   "ended_at": zod.string().nullable(),
   "duration_seconds": zod.number().nullable(),
